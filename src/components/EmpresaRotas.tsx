@@ -1,3 +1,5 @@
+import { aplicaUnidade, useUnidade } from "@/lib/unidade";
+import { SeletorUnidade } from "@/components/SeletorUnidade";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Link } from "@tanstack/react-router";
@@ -50,6 +52,7 @@ function ago(iso: string | undefined | null) {
 }
 
 export function EmpresaRotas({ empresaId }: { empresaId: string | null }) {
+  const unidade = useUnidade();
   const [rotas, setRotas] = useState<RotaOferta[]>([]);
   const [concluidas, setConcluidas] = useState<RotaOferta[]>([]);
   const [contagem, setContagem] = useState<Record<string, Contagem>>({});
@@ -75,14 +78,17 @@ export function EmpresaRotas({ empresaId }: { empresaId: string | null }) {
     const sel = "id, empresa_id, titulo, status, entregador_id, operacao_id, quantidade_pacotes, closed_at, iniciada_em, updated_at, entregadores(nome_completo, tipo_veiculo)";
     let qa = supabase.from("ofertas").select(sel).in("status", ["accepted", "in_progress"]);
     if (empresaId) qa = qa.eq("empresa_id", empresaId);
+    qa = aplicaUnidade(qa as any, unidade) as any;
     const { data: ativas } = await qa.order("updated_at", { ascending: false });
     const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
     let qf = supabase.from("ofertas").select(sel).eq("status", "completed").gte("closed_at", hoje.toISOString());
     if (empresaId) qf = qf.eq("empresa_id", empresaId);
+    qf = aplicaUnidade(qf as any, unidade) as any;
     const { data: fim } = await qf.order("closed_at", { ascending: false }).limit(30);
 
     let qo = supabase.from("ofertas").select(sel).eq("status", "open");
     if (empresaId) qo = qo.eq("empresa_id", empresaId);
+    qo = aplicaUnidade(qo as any, unidade) as any;
     const { data: abertasSem } = await qo.order("updated_at", { ascending: false });
     setSemMotorista((abertasSem as RotaOferta[]) ?? []);
     const idsAbertas = ((abertasSem as RotaOferta[]) ?? []).map((x) => x.id);
@@ -182,7 +188,7 @@ export function EmpresaRotas({ empresaId }: { empresaId: string | null }) {
     const clock = setInterval(() => tick((n) => n + 1), 1000);
     return () => { clearInterval(t); clearInterval(clock); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [empresaId]);
+  }, [empresaId, unidade]);
 
   const resumo = useMemo(() => {
     let total = 0, entregues = 0, problemas = 0;
@@ -225,6 +231,7 @@ export function EmpresaRotas({ empresaId }: { empresaId: string | null }) {
     <div className="space-y-5 p-4 sm:p-6">
       <div className="flex items-start justify-between gap-2">
         <PageHeader title="Rotas ao vivo" description="Acompanhe suas rotas em andamento e onde cada entregador está" />
+        <SeletorUnidade />
         <Button variant="outline" size="sm" onClick={() => load(true)}><RefreshCw className="mr-1 h-4 w-4" />Atualizar</Button>
       </div>
 

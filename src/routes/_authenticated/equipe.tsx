@@ -1,4 +1,5 @@
 import { RemuneracaoDialog, PagamentoFuncionarioDialog, PagamentosEquipeLista, descricaoRemuneracao } from "@/components/RemuneracaoEquipe";
+import { UnidadesMembroDialog, SeletorHabilitacao, useFiliaisAtivas, resumoHabilitacao, type Habilitacao } from "@/components/UnidadesMembro";
 import { EmailConviteDialog } from "@/components/EmailConviteDialog";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -20,7 +21,7 @@ import { RegisterEntregadorDialog } from "@/components/RegisterEntregadorDialog"
 
 export const Route = createFileRoute("/_authenticated/equipe")({ component: EquipePage });
 
-type Membro = { user_id: string; nome: string | null; email: string | null; ativo: boolean; codigo_convite: string | null; entregador: boolean; cargo?: string; salario_fixo?: number | null; valor_por_entrega?: number | null };
+type Membro = { user_id: string; nome: string | null; email: string | null; ativo: boolean; codigo_convite: string | null; entregador: boolean; cargo?: string; salario_fixo?: number | null; valor_por_entrega?: number | null; todas_unidades?: boolean | null; unidades?: string[] | null };
 
 function EquipePage() {
   const { user, role, isEquipe: isOperador, loading } = useAuth();
@@ -36,13 +37,16 @@ function EquipePage() {
   const [parceiros, setParceiros] = useState<{ id: string; nome: string; email: string | null; whatsapp: string | null; codigo: string | null }[]>([]);
   const [novoParceiro, setNovoParceiro] = useState(false);
   const [remAlvo, setRemAlvo] = useState<Membro | null>(null);
+  const [uniAlvo, setUniAlvo] = useState<Membro | null>(null);
+  const filiaisAtivas = useFiliaisAtivas(user?.id);
+  const [habNovo, setHabNovo] = useState<Habilitacao>({ todas: true, unidades: [] });
   const [pagAlvo, setPagAlvo] = useState<Membro | null>(null);
   const [versaoPag, setVersaoPag] = useState(0);
   const [emailAlvo, setEmailAlvo] = useState<null | { id: string; nome: string; email: string | null }>(null);
   const [feito, setFeito] = useState<null | { nome: string; email: string; whatsapp: string; codigo: string }>(null);
 
   async function load() {
-    const { data } = await sb.from("equipe_empresa").select("user_id, nome, email, ativo, codigo_convite, entregador, cargo, salario_fixo, valor_por_entrega").order("criado_em", { ascending: false });
+    const { data } = await sb.from("equipe_empresa").select("user_id, nome, email, ativo, codigo_convite, entregador, cargo, salario_fixo, valor_por_entrega, todas_unidades, unidades").order("criado_em", { ascending: false });
     setMembros((data as Membro[]) ?? []);
     const { data: e } = await sb.from("empresas").select("tms_valor_padrao_pacote, nome_fantasia, razao_social, aprovar_candidatos").eq("id", user?.id).maybeSingle();
     if (e?.tms_valor_padrao_pacote != null) setVp(String(e.tms_valor_padrao_pacote));
@@ -83,7 +87,7 @@ function EquipePage() {
   async function criar() {
     if (!f.nome.trim() || !f.email.trim()) return toast.error("Informe nome e e-mail.");
     setCriando(true);
-    const { data, error } = await sb.rpc("cadastrar_membro_equipe", { nome_completo: f.nome, email: f.email, whatsapp: f.whatsapp, tambem_entregador: f.entregador, cargo: f.cargo });
+    const { data, error } = await sb.rpc("cadastrar_membro_equipe", { nome_completo: f.nome, email: f.email, whatsapp: f.whatsapp, tambem_entregador: f.entregador, cargo: f.cargo, todas_unidades: habNovo.todas, unidades: habNovo.unidades });
     setCriando(false);
     if (error) return toast.error(error.message);
     setFeito({ nome: f.nome.trim(), email: f.email.trim().toLowerCase(), whatsapp: f.whatsapp, codigo: data.codigo });
@@ -123,7 +127,7 @@ function EquipePage() {
     if (error) return toast.error(error.message);
     toast.success("Parceiro removido."); load();
   }
-  function fechar() { setNovo(false); setFeito(null); setF({ nome: "", email: "", whatsapp: "", entregador: false, cargo: "funcionario" }); }
+  function fechar() { setNovo(false); setFeito(null); setHabNovo({ todas: true, unidades: [] }); setF({ nome: "", email: "", whatsapp: "", entregador: false, cargo: "funcionario" }); }
 
   async function mudarCargo(m: Membro, cargo: string) {
     const { error } = await sb.from("equipe_empresa").update({ cargo }).eq("user_id", m.user_id);
@@ -184,10 +188,12 @@ function EquipePage() {
                 <div className="truncate font-semibold">{m.nome}</div>
                 <div className="truncate text-xs text-muted-foreground">{m.email}</div>
                 <div className="truncate text-xs">💰 {descricaoRemuneracao(m)}</div>
+                {filiaisAtivas.length > 0 && <div className="truncate text-xs">🏢 Trabalha em: {resumoHabilitacao({ todas: m.todas_unidades !== false, unidades: m.unidades ?? [] }, filiaisAtivas)}</div>}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Button size="sm" onClick={() => setPagAlvo(m)}>Pagar</Button>
                 <Button size="sm" variant="outline" onClick={() => setRemAlvo(m)}>Remuneração</Button>
+                {filiaisAtivas.length > 0 && <Button size="sm" variant="outline" onClick={() => setUniAlvo(m)}>Unidades</Button>}
                 {m.codigo_convite
                   ? <Badge className="bg-amber-100 text-amber-800">Convite pendente · {m.codigo_convite}</Badge>
                   : <Badge variant={m.ativo ? "secondary" : "outline"}>{m.ativo ? "Ativo" : "Desativado"}</Badge>}
@@ -228,6 +234,7 @@ function EquipePage() {
         </TabsContent>
       </Tabs>
 
+      <UnidadesMembroDialog membro={uniAlvo} filiais={filiaisAtivas} onClose={() => setUniAlvo(null)} onSaved={load} />
       <RemuneracaoDialog membro={remAlvo} onClose={() => setRemAlvo(null)} onSaved={load} />
       {user?.id && <PagamentoFuncionarioDialog membro={pagAlvo} empresaId={user.id} onClose={() => setPagAlvo(null)} onSaved={() => setVersaoPag((v) => v + 1)} />}
       <EmailConviteDialog alvo={emailAlvo} onClose={() => setEmailAlvo(null)} onSaved={() => { setEmailAlvo(null); load(); }} />
@@ -300,6 +307,12 @@ function EquipePage() {
                   </div>
                 </div>
                 <div className="space-y-1"><Label>WhatsApp (opcional)</Label><Input value={f.whatsapp} onChange={(e) => setF({ ...f, whatsapp: e.target.value })} placeholder="(13) 99999-9999" /></div>
+                {filiaisAtivas.length > 0 && (
+                  <div className="space-y-1">
+                    <Label>Em quais unidades trabalha</Label>
+                    <SeletorHabilitacao value={habNovo} onChange={setHabNovo} filiais={filiaisAtivas} />
+                  </div>
+                )}
                 <label className="flex items-start gap-2 rounded-lg border bg-muted/40 p-3 text-xs">
                   <input type="checkbox" className="mt-0.5" checked={f.entregador} onChange={(e) => setF({ ...f, entregador: e.target.checked })} />
                   <span><strong>Também faz rotas como entregador.</strong> Ele ganha um botão para alternar entre <em>Gestão</em> e <em>Entregador</em> na mesma conta.</span>

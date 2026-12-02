@@ -2318,4 +2318,32 @@ CREATE UNIQUE INDEX IF NOT EXISTS "pag_equipe_recorrencia_unique" ON "pagamentos
 CREATE TABLE IF NOT EXISTS "recorrencias_puladas" ("empresa_id" text NOT NULL, "recorrencia_id" uuid NOT NULL, "mes_ref" text NOT NULL, PRIMARY KEY ("recorrencia_id","mes_ref"));
 -- @@
 ALTER TABLE "filiais" ADD COLUMN IF NOT EXISTS "recusada_motivo" text;
+-- @@
+ALTER TABLE "rotas_operacao" ADD COLUMN IF NOT EXISTS "filial_id" uuid;
+-- @@
+ALTER TABLE "alocacoes" ADD COLUMN IF NOT EXISTS "filial_id" uuid;
+-- @@
+ALTER TABLE "equipe_empresa" ADD COLUMN IF NOT EXISTS "todas_unidades" boolean DEFAULT true NOT NULL;
+-- @@
+ALTER TABLE "equipe_empresa" ADD COLUMN IF NOT EXISTS "unidades" text[] DEFAULT '{}' NOT NULL;
+-- @@
+CREATE OR REPLACE FUNCTION tu_herdar_filial() RETURNS trigger AS $$ BEGIN IF NEW.filial_id IS NULL AND NEW.operacao_id IS NOT NULL THEN SELECT o.filial_id INTO NEW.filial_id FROM operacoes o WHERE o.id::text = NEW.operacao_id::text; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql;
+-- @@
+DROP TRIGGER IF EXISTS tu_herdar_filial_rotas_operacao ON "rotas_operacao";
+-- @@
+CREATE TRIGGER tu_herdar_filial_rotas_operacao BEFORE INSERT ON "rotas_operacao" FOR EACH ROW EXECUTE FUNCTION tu_herdar_filial();
+-- @@
+DROP TRIGGER IF EXISTS tu_herdar_filial_ofertas ON "ofertas";
+-- @@
+CREATE TRIGGER tu_herdar_filial_ofertas BEFORE INSERT ON "ofertas" FOR EACH ROW EXECUTE FUNCTION tu_herdar_filial();
+-- @@
+DROP TRIGGER IF EXISTS tu_herdar_filial_alocacoes ON "alocacoes";
+-- @@
+CREATE TRIGGER tu_herdar_filial_alocacoes BEFORE INSERT ON "alocacoes" FOR EACH ROW EXECUTE FUNCTION tu_herdar_filial();
+-- @@
+UPDATE "rotas_operacao" r SET "filial_id" = o."filial_id" FROM "operacoes" o WHERE r."filial_id" IS NULL AND o."filial_id" IS NOT NULL AND o."id"::text = r."operacao_id"::text;
+-- @@
+UPDATE "ofertas" r SET "filial_id" = o."filial_id" FROM "operacoes" o WHERE r."filial_id" IS NULL AND o."filial_id" IS NOT NULL AND o."id"::text = r."operacao_id"::text;
+-- @@
+UPDATE "alocacoes" r SET "filial_id" = o."filial_id" FROM "operacoes" o WHERE r."filial_id" IS NULL AND o."filial_id" IS NOT NULL AND o."id"::text = r."operacao_id"::text;
 `;

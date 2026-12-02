@@ -139,3 +139,9 @@ Documento vivo. **Decidido** = dito pelo dono do produto. **Proposta** = sugest�
 6. **Sem limite de tentativas:** login/cadastro/recuperação com limite do Better Auth (memória por instância). Convite, registro e leitura por IA agora têm limite **no banco** (`limites_uso`), valendo entre instâncias. 
 7. **Prompt injection:** leitura de zonas por imagem só extrai nome (80 caracteres)/paradas/pacotes numéricos, sem ferramentas nem acesso a dados; saída validada.
 8. **Pacotes inventados:** 88 dependências, todas conhecidas, travadas por lockfile com hash; `npm audit` ainda mostra pendências (Vite 8/TanStack, `xlsx`).
+
+## Filial como empresa apartada — Etapa 1 (02/12/2026)
+- Decisões do dono: parceiros (entregadores) **compartilhados pela empresa toda**; funcionário e supervisor só veem as **unidades habilitadas** (matriz = filial nula; filiais aprovadas e ativas); feito em **2 etapas**.
+- **Etapa 1 (feita):** operações, rotas, ofertas e alocações carregam `filial_id` (gatilho `tu_herdar_filial` copia da operação). Pacotes, candidaturas, recusas e ocorrências seguem a unidade da oferta. Habilitações em `equipe_empresa` (`todas_unidades`, `unidades`). Limite aplicado no servidor (leitura, alteração, exclusão, criação e funções RPC por id de rota/oferta/operação/pacote/candidatura). Quem é da equipe só vê o próprio cadastro na lista da equipe. Seletor de unidade (dono e quem tem 2+ unidades) em Pacotes, Painel e Rotas ao vivo.
+- **Financeiro NÃO separado ainda:** por isso, supervisor limitado a algumas unidades age como funcionário (sem financeiro) até a Etapa 2.
+- **Etapa 2 (a fazer):** `filial_id` em pagamentos, lançamentos, recorrências e pagamentos de equipe; filtro e quadro "Por filial" no Financeiro com total consolidado; supervisor por unidade com financeiro da unidade.

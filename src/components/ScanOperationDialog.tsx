@@ -17,6 +17,8 @@ import { fmtBRL } from "@/lib/utils";
 type Props = {
   open: boolean;
   empresaId: string;
+  /** unidade da operação (null/ausente = matriz) */
+  filialId?: string | null;
   onClose: () => void;
   onCreated: (operacaoId: string) => void;
 };
@@ -50,7 +52,7 @@ function beep() {
   } catch { /* noop */ }
 }
 
-export function ScanOperationDialog({ open, empresaId, onClose, onCreated }: Props) {
+export function ScanOperationDialog({ open, empresaId, filialId, onClose, onCreated }: Props) {
   const [step, setStep] = useState<0 | 1 | 2 | 3>(0);
   const [tipoServico, setTipoServico] = useState<"flex" | "nex">("flex");
   const [nxCode, setNxCode] = useState("");
@@ -140,6 +142,7 @@ export function ScanOperationDialog({ open, empresaId, onClose, onCreated }: Pro
         tipo_servico: tipoServico,
         nx_code: tipoServico === "nex" ? nxCode.trim() : null,
         saca_qr_code: tipoServico === "nex" ? sacaQr.trim() : null,
+        filial_id: filialId ?? null,
       } as any).select("id").single();
       if (opErr || !op) throw opErr ?? new Error("Falha ao criar operação");
 

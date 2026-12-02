@@ -1,3 +1,5 @@
+import { naUnidade, useUnidade } from "@/lib/unidade";
+import { SeletorUnidade } from "@/components/SeletorUnidade";
 import { LimparHistoricoDialog } from "@/components/LimparHistoricoDialog";
 import { SITE_URL } from "@/lib/contato";
 import { AudienciaSelect, audienciaSalva, type Audiencia } from "@/components/AudienciaSelect";
@@ -102,11 +104,12 @@ function EmpresaTms({ userId }: { userId: string }) {
   const [limparOpen, setLimparOpen] = useState(false);
   const [verDias, setVerDias] = useState(15);
   const hojeIso = new Date().toLocaleDateString("en-CA");
+  const unidade = useUnidade();
   const dias = useMemo(() => {
     const m = new Map<string, Operacao[]>();
-    for (const o of operacoes) { const k = String(o.data_operacao).slice(0, 10); (m.get(k) ?? m.set(k, []).get(k)!).push(o); }
+    for (const o of operacoes.filter((x) => naUnidade(unidade, (x as any).filial_id))) { const k = String(o.data_operacao).slice(0, 10); (m.get(k) ?? m.set(k, []).get(k)!).push(o); }
     return [...m.entries()];
-  }, [operacoes]);
+  }, [operacoes, unidade]);
   const { isEquipe } = useAuth();
 
   async function load() {
@@ -190,6 +193,7 @@ function EmpresaTms({ userId }: { userId: string }) {
       <Card>
         <CardHeader className="flex flex-row items-center justify-between gap-2">
           <CardTitle>Histórico de operações</CardTitle>
+          <SeletorUnidade className="max-w-[60%]" />
           {!isEquipe && operacoes.length > 0 && <Button size="sm" variant="outline" onClick={() => setLimparOpen(true)}><Trash2 className="mr-1 h-4 w-4" />Limpar histórico</Button>}
         </CardHeader>
         <CardContent>
@@ -321,7 +325,8 @@ function CreateOperation({
   const [dataOperacao, setDataOperacao] = useState(new Date().toLocaleDateString("en-CA"));
   const [totalPacotes, setTotalPacotes] = useState<number>(0);
   const [totalParadas, setTotalParadas] = useState<number>(0);
-  const { isOperador } = useAuth();
+  const { isOperador, unidades } = useAuth();
+  const matrizOk = !unidades || unidades.includes("matriz");
   const [parceiros, setParceiros] = useState<{ id: string; nome_completo: string }[]>([]);
   const [valorPorPacote, setValorPorPacote] = useState<number>(empresa?.tms_valor_padrao_pacote ?? 0);
   const [scanOpen, setScanOpen] = useState(false);
@@ -337,6 +342,8 @@ function CreateOperation({
       .order("nome")
       .then(({ data }: any) => setFiliais(data ?? []));
   }, [userId]);
+  // quem não tem a matriz já começa na sua filial (e a opção "sem filial" some)
+  useEffect(() => { if (!matrizOk && filialId === "none" && filiais.length > 0) setFilialId(filiais[0].id); }, [matrizOk, filiais, filialId]);
   useEffect(() => {
     (supabase as any).from("entregadores").select("id, nome_completo").eq("status", "ativo").order("nome_completo")
       .then(({ data }: any) => setParceiros(data ?? []));
@@ -749,7 +756,7 @@ function CreateOperation({
                     <Select value={filialId} onValueChange={setFilialId}>
                       <SelectTrigger><SelectValue placeholder="Sem filial" /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="none">Sem filial (matriz)</SelectItem>
+                        {matrizOk && <SelectItem value="none">Sem filial (matriz)</SelectItem>}
                         {filiais.map((f) => <SelectItem key={f.id} value={f.id}>{f.nome}</SelectItem>)}
                       </SelectContent>
                     </Select>
@@ -768,6 +775,7 @@ function CreateOperation({
             <ScanOperationDialog
               open={scanOpen}
               empresaId={userId}
+              filialId={filialId === "none" ? null : filialId}
               onClose={() => setScanOpen(false)}
               onCreated={() => { setScanOpen(false); onDone(); }}
             />

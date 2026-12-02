@@ -1,3 +1,5 @@
+import { naUnidade, useUnidade } from "@/lib/unidade";
+import { SeletorUnidade } from "@/components/SeletorUnidade";
 import { rotuloDia } from "@/lib/utils";
 import { SugestoesValorPainel } from "@/components/SugestoesValorPainel";
 import { useEffect, useMemo, useState } from "react";
@@ -29,7 +31,9 @@ const STATUS: Record<string, { label: string; cls: string; ordem: number }> = {
 
 export function EmpresaPainel({ userId }: { userId?: string }) {
   const { isOperador, isEquipe } = useAuth();
-  const [ofertas, setOfertas] = useState<Oferta[]>([]);
+  const unidade = useUnidade();
+  const [todasOfertas, setOfertas] = useState<Oferta[]>([]);
+  const ofertas = useMemo(() => todasOfertas.filter((o) => naUnidade(unidade, (o as any).filial_id)), [todasOfertas, unidade]);
   const [pks, setPks] = useState<Pk[]>([]);
   const [aPagar, setAPagar] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -41,7 +45,7 @@ export function EmpresaPainel({ userId }: { userId?: string }) {
     async function load() {
       const hoje = hojeISO();
       const { data: ofs } = await sb.from("ofertas")
-        .select("id, titulo, status, entregador_id, quantidade_pacotes, valor, payment_status, closed_at, data_trabalho, entregadores(nome_completo)")
+        .select("id, titulo, status, entregador_id, quantidade_pacotes, valor, payment_status, closed_at, data_trabalho, filial_id, entregadores(nome_completo)")
         .eq("empresa_id", userId)
         .or(`data_trabalho.eq.${hoje},status.in.(open,accepted,in_progress,awaiting_return)`)
         .neq("status", "cancelled");
@@ -110,6 +114,8 @@ export function EmpresaPainel({ userId }: { userId?: string }) {
           <Plus className="h-4 w-4" /> Nova operação
         </Link>
       </div>
+
+      <SeletorUnidade />
 
       <SugestoesValorPainel />
 

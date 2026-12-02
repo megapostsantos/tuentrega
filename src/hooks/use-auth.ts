@@ -20,6 +20,8 @@ export interface AuthState {
   isSupervisor: boolean;
   /** funcionário ou supervisor (qualquer cargo da equipe): tudo que é só do dono fica fechado */
   isEquipe: boolean;
+  /** unidades que a pessoa pode ver: null = todas (dono ou habilitada em todas); senão a lista ("matriz" e/ou ids de filial) */
+  unidades: string[] | null;
   /** funcionário que também é entregador pode alternar o modo (Gestão ⇄ Entregador) */
   podeAlternarModo: boolean;
   modo: Modo;
@@ -28,7 +30,7 @@ export interface AuthState {
   realRole: AppRole | null;
 }
 
-type EquipeInfo = { empresaId: string | null; ativo: boolean; entregador: boolean; cargo?: string };
+type EquipeInfo = { empresaId: string | null; ativo: boolean; entregador: boolean; cargo?: string; todasUnidades?: boolean; unidades?: string[] };
 const equipeCache = new Map<string, EquipeInfo>();
 
 function useEquipe(userId: string | undefined, enabled: boolean): { info: EquipeInfo | null; pending: boolean } {
@@ -40,7 +42,7 @@ function useEquipe(userId: string | undefined, enabled: boolean): { info: Equipe
     fetch("/api/db/equipe-me", { credentials: "same-origin" })
       .then((r) => r.json())
       .then((j) => {
-        const v = { empresaId: j?.empresaId ?? null, ativo: !!j?.ativo, entregador: !!j?.entregador, cargo: j?.cargo === "supervisor" ? "supervisor" : "funcionario" };
+        const v = { empresaId: j?.empresaId ?? null, ativo: !!j?.ativo, entregador: !!j?.entregador, cargo: j?.cargo === "supervisor" ? "supervisor" : "funcionario", todasUnidades: j?.todasUnidades !== false, unidades: Array.isArray(j?.unidades) ? j.unidades : [] };
         equipeCache.set(userId, v);
         setInfo(v);
       })
@@ -76,7 +78,7 @@ export function useAuth(): AuthState {
     const modo: Modo = podeAlternarModo ? modoSalvo : "gestao";
     const alternarModo = () => setModo(modo === "gestao" ? "entregador" : "gestao");
     if (modo === "entregador") {
-      return { user, session, role: "entregador", roles: ["entregador"], loading, isImpersonating: false, isOperador: false, isSupervisor: false, isEquipe: false, podeAlternarModo, modo, alternarModo, realUserId: user.id, realRole: null };
+      return { user, session, role: "entregador", roles: ["entregador"], loading, isImpersonating: false, isOperador: false, isSupervisor: false, isEquipe: false, unidades: null, podeAlternarModo, modo, alternarModo, realUserId: user.id, realRole: null };
     }
     return {
       user: ok ? { ...user, id: equipe.info!.empresaId! } : user,
@@ -88,6 +90,7 @@ export function useAuth(): AuthState {
       isOperador: !supervisor,
       isSupervisor: supervisor,
       isEquipe: true,
+      unidades: equipe.info?.todasUnidades === false ? equipe.info.unidades ?? [] : null,
       podeAlternarModo,
       modo,
       alternarModo,
@@ -107,6 +110,7 @@ export function useAuth(): AuthState {
       isOperador: false,
       isSupervisor: false,
       isEquipe: false,
+      unidades: null,
       podeAlternarModo: false,
       modo: "gestao",
       alternarModo: () => {},
@@ -125,6 +129,7 @@ export function useAuth(): AuthState {
     isOperador: false,
     isSupervisor: false,
     isEquipe: false,
+    unidades: null,
     podeAlternarModo: false,
     modo: "gestao",
     alternarModo: () => {},

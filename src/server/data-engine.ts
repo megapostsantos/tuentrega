@@ -16,6 +16,8 @@ export interface EngineCtx {
   equipe?: boolean;
   /** id real de quem está logado (para registrar autoria) */
   autor?: string;
+  /** unidades que a pessoa da equipe pode ver ("matriz" e/ou ids de filial). null/ausente = todas */
+  unidades?: string[] | null;
 }
 
 type Fk = { col: string; table: string; refCol: string };
@@ -49,6 +51,7 @@ interface Scope {
   operador?: boolean;
   equipe?: boolean;
   autor?: string;
+  unidades?: string[] | null;
 }
 
 function makeScope(ctx: EngineCtx, params: unknown[]): Scope | null {
@@ -59,11 +62,64 @@ function makeScope(ctx: EngineCtx, params: unknown[]): Scope | null {
   if ((role as string) === "recusado") throw Object.assign(new Error("Seu cadastro não foi aprovado. Fale com a TuEntrega."), { code: "403" });
   if (role !== "empresa" && role !== "entregador" && role !== "dispatcher")
     throw Object.assign(new Error("Sem permissão"), { code: "403" });
-  return { uid: ctx.userId, role, P: (v) => `$${params.push(v)}`, operador: !!ctx.operador, equipe: !!ctx.equipe || !!ctx.operador, autor: ctx.autor };
+  return { uid: ctx.userId, role, P: (v) => `$${params.push(v)}`, operador: !!ctx.operador, equipe: !!ctx.equipe || !!ctx.operador, autor: ctx.autor, unidades: ctx.unidades ?? null };
 }
 
 function forbidden(msg = "Sem permissão"): never {
   throw Object.assign(new Error(msg), { code: "403" });
+}
+
+// ---------- unidades (matriz e filiais) ----------
+// Cada filial funciona como uma empresa apartada: quem não tem a habilitação não vê, não altera nem cria nada nela.
+const UNIDADE_DIRETA = new Set(["operacoes", "rotas_operacao", "ofertas", "alocacoes"]);
+const UNIDADE_VIA_OFERTA = new Set(["entregas_pacotes", "candidaturas", "ofertas_recusas", "entregas_ocorrencias"]);
+
+/** Condição SQL que limita a linha às unidades habilitadas da pessoa (null = sem limite). */
+function unidadeSql(table: string, alias: string, scope: Scope | null): string | null {
+  if (!scope?.unidades || scope.role !== "empresa") return null;
+  const direta = UNIDADE_DIRETA.has(table), viaOferta = UNIDADE_VIA_OFERTA.has(table);
+  if (!direta && !viaOferta && table !== "filiais") return null; // só cria o parâmetro quando a tabela é mesmo limitada
+  const u = `${scope.P(scope.unidades)}::text[]`;
+  if (direta) return `coalesce("${alias}"."filial_id"::text, 'matriz') = any(${u})`;
+  if (table === "filiais") return `"${alias}"."id"::text = any(${u})`;
+  return `exists (select 1 from "ofertas" _uo where _uo."id"::text = "${alias}"."oferta_id"::text and coalesce(_uo."filial_id"::text, 'matriz') = any(${u}))`;
+}
+
+const unidadePermitida = (scope: Scope, filial: unknown) => !scope.unidades || scope.unidades.includes(filial == null || filial === "" ? "matriz" : String(filial));
+
+/** Bloqueia criar linha em unidade que a pessoa não tem. */
+async function exigirUnidadeLinha(table: string, row: Record<string, unknown>, scope: Scope) {
+  if (!scope.unidades || scope.role !== "empresa") return;
+  const nega = () => forbidden("Você não tem acesso a esta unidade");
+  if (table === "operacoes") { if (!unidadePermitida(scope, row.filial_id)) nega(); return; }
+  if (table === "rotas_operacao" || table === "ofertas" || table === "alocacoes") {
+    if (row.filial_id != null && !unidadePermitida(scope, row.filial_id)) nega();
+    if (row.operacao_id) {
+      const r = await query(`select "filial_id" from "operacoes" where "id"::text = $1 and "empresa_id" = $2`, [String(row.operacao_id), scope.uid]);
+      if (r[0] && !unidadePermitida(scope, r[0].filial_id)) nega();
+    }
+    return;
+  }
+  if (table === "entregas_pacotes" && row.oferta_id) {
+    const r = await query(`select "filial_id" from "ofertas" where "id"::text = $1 and "empresa_id" = $2`, [String(row.oferta_id), scope.uid]);
+    if (r[0] && !unidadePermitida(scope, r[0].filial_id)) nega();
+  }
+}
+
+/** Funções (RPC) que recebem ids de rota/oferta/operação/pacote/candidatura: confere a unidade antes de executar. */
+async function exigirUnidadesRpc(scope: Scope, args: Record<string, unknown>) {
+  if (!scope.unidades || scope.role !== "empresa") return;
+  const lista = (v: unknown) => (Array.isArray(v) ? v : v == null || v === "" ? [] : [v]).map(String).filter(Boolean);
+  const checa = async (sql: string, ids: string[]) => {
+    if (!ids.length) return;
+    const r = await query(sql, [ids, scope.uid]);
+    for (const x of r) if (!unidadePermitida(scope, x.filial_id)) forbidden("Você não tem acesso a esta unidade");
+  };
+  await checa(`select "filial_id" from "rotas_operacao" where "id"::text = any($1::text[]) and "empresa_id" = $2`, [...lista(args._rota_id), ...lista(args._rota_ids), ...lista(args._rota_origem), ...lista(args._rota_destino)]);
+  await checa(`select "filial_id" from "ofertas" where "id"::text = any($1::text[]) and "empresa_id" = $2`, lista(args._oferta_id));
+  await checa(`select "filial_id" from "operacoes" where "id"::text = any($1::text[]) and "empresa_id" = $2`, lista(args._operacao_id));
+  await checa(`select o."filial_id" from "entregas_pacotes" p join "ofertas" o on o."id"::text = p."oferta_id"::text where p."id"::text = any($1::text[]) and o."empresa_id" = $2`, lista(args._pacote_ids));
+  await checa(`select o."filial_id" from "candidaturas" c join "ofertas" o on o."id"::text = c."oferta_id"::text where c."id"::text = any($1::text[]) and o."empresa_id" = $2`, lista(args._candidatura_id));
 }
 
 function readGuard(table: string, alias: string, scope: Scope | null): { deny: boolean; sql?: string } {
@@ -71,8 +127,13 @@ function readGuard(table: string, alias: string, scope: Scope | null): { deny: b
   if (scope.operador && OPERADOR_NEGADAS.has(table)) return { deny: true };
   const rule = ruleFor(POLICIES[table]?.read, scope.role);
   if (rule === undefined || rule === false) return { deny: true };
-  if (rule === true) return { deny: false };
-  return { deny: false, sql: rule(alias, scope.P, scope.uid) };
+  const partes: string[] = [];
+  if (typeof rule === "function") partes.push(rule(alias, scope.P, scope.uid));
+  const un = unidadeSql(table, alias, scope);
+  if (un) partes.push(un);
+  // quem é da equipe só enxerga o próprio cadastro na lista da equipe (não vê os outros nem os salários)
+  if (table === "equipe_empresa" && scope.equipe && scope.autor) partes.push(`"${alias}"."user_id" = ${scope.P(scope.autor)}`);
+  return partes.length ? { deny: false, sql: partes.map((s) => `(${s})`).join(" and ") } : { deny: false };
 }
 
 function maskExpr(table: string, alias: string, col: string, scope: Scope | null): string | null {
@@ -684,6 +745,20 @@ const DDL_LAZY: string[] = [
   `CREATE TABLE IF NOT EXISTS "recorrencias_puladas" ("empresa_id" text NOT NULL, "recorrencia_id" uuid NOT NULL, "mes_ref" text NOT NULL, PRIMARY KEY ("recorrencia_id","mes_ref"));`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "fin_lanc_recorrencia_unique" ON "financeiro_lancamentos" ("recorrencia_id","mes_ref") WHERE "recorrencia_id" IS NOT NULL;`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "pag_equipe_recorrencia_unique" ON "pagamentos_equipe" ("recorrencia_id","mes_ref") WHERE "recorrencia_id" IS NOT NULL;`,
+  `ALTER TABLE "rotas_operacao" ADD COLUMN IF NOT EXISTS "filial_id" uuid;`,
+  `ALTER TABLE "alocacoes" ADD COLUMN IF NOT EXISTS "filial_id" uuid;`,
+  `ALTER TABLE "equipe_empresa" ADD COLUMN IF NOT EXISTS "todas_unidades" boolean DEFAULT true NOT NULL;`,
+  `ALTER TABLE "equipe_empresa" ADD COLUMN IF NOT EXISTS "unidades" text[] DEFAULT '{}' NOT NULL;`,
+  `CREATE OR REPLACE FUNCTION tu_herdar_filial() RETURNS trigger AS $$ BEGIN IF NEW.filial_id IS NULL AND NEW.operacao_id IS NOT NULL THEN SELECT o.filial_id INTO NEW.filial_id FROM operacoes o WHERE o.id::text = NEW.operacao_id::text; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql;`,
+  `DROP TRIGGER IF EXISTS tu_herdar_filial_rotas_operacao ON "rotas_operacao"`,
+  `CREATE TRIGGER tu_herdar_filial_rotas_operacao BEFORE INSERT ON "rotas_operacao" FOR EACH ROW EXECUTE FUNCTION tu_herdar_filial();`,
+  `DROP TRIGGER IF EXISTS tu_herdar_filial_ofertas ON "ofertas"`,
+  `CREATE TRIGGER tu_herdar_filial_ofertas BEFORE INSERT ON "ofertas" FOR EACH ROW EXECUTE FUNCTION tu_herdar_filial();`,
+  `DROP TRIGGER IF EXISTS tu_herdar_filial_alocacoes ON "alocacoes"`,
+  `CREATE TRIGGER tu_herdar_filial_alocacoes BEFORE INSERT ON "alocacoes" FOR EACH ROW EXECUTE FUNCTION tu_herdar_filial();`,
+  `UPDATE "rotas_operacao" r SET "filial_id" = o."filial_id" FROM "operacoes" o WHERE r."filial_id" IS NULL AND o."filial_id" IS NOT NULL AND o."id"::text = r."operacao_id"::text;`,
+  `UPDATE "ofertas" r SET "filial_id" = o."filial_id" FROM "operacoes" o WHERE r."filial_id" IS NULL AND o."filial_id" IS NOT NULL AND o."id"::text = r."operacao_id"::text;`,
+  `UPDATE "alocacoes" r SET "filial_id" = o."filial_id" FROM "operacoes" o WHERE r."filial_id" IS NULL AND o."filial_id" IS NOT NULL AND o."id"::text = r."operacao_id"::text;`,
   `ALTER TABLE "filiais" ADD COLUMN IF NOT EXISTS "recusada_motivo" text;`,
   `UPDATE "empresas" SET "trial_ends_at" = "created_at" + interval '14 days' WHERE "trial_ends_at" <= "created_at" + interval '1 minute';`,
   `ALTER TABLE "pagamentos" ADD COLUMN IF NOT EXISTS "adicional" numeric DEFAULT 0 NOT NULL;`,
@@ -1163,10 +1238,12 @@ async function cadastrarMembroEquipe(uid: string | null, args: Record<string, un
   const fone = args.whatsapp == null || String(args.whatsapp).trim() === "" ? null : String(args.whatsapp).trim();
   const tambemEntregador = args.tambem_entregador === true;
   const cargo = args.cargo === "supervisor" ? "supervisor" : "funcionario";
+  const todasUnidades = args.todas_unidades !== false;
+  const unidades = Array.isArray(args.unidades) ? [...new Set(args.unidades.map(String).filter((x) => x === "matriz" || /^[0-9a-f-]{36}$/i.test(x)))] : [];
   const stmts: { text: string; params: unknown[] }[] = [
     { text: `insert into "user" ("id","name","email","emailVerified","role") values ($1,$2,$3,false,'operador')`, params: [id, nome, email] },
     { text: `insert into "profiles" ("id","full_name","phone") values ($1,$2,$3) on conflict do nothing`, params: [id, nome, fone] },
-    { text: `insert into "equipe_empresa" ("user_id","empresa_id","nome","email","codigo_convite","entregador","cargo") values ($1,$2,$3,$4,$5,$6,$7)`, params: [id, uid, nome, email, codigo, tambemEntregador, cargo] },
+    { text: `insert into "equipe_empresa" ("user_id","empresa_id","nome","email","codigo_convite","entregador","cargo","todas_unidades","unidades") values ($1,$2,$3,$4,$5,$6,$7,$8,$9::text[])`, params: [id, uid, nome, email, codigo, tambemEntregador, cargo, todasUnidades, unidades] },
   ];
   stmts.push({ text: `insert into "aprovacoes_cadastro" ("user_id","status","tipo","motivo","decidido_em") values ($1,'aprovado','funcionario','convidado por empresa',now()) on conflict do nothing`, params: [id] });
   if (tambemEntregador) stmts.push({ text: `insert into "entregadores" ("id","nome_completo","whatsapp","email","status") values ($1,$2,$3,$4,'ativo')`, params: [id, nome, fone, email] });
@@ -1659,6 +1736,7 @@ export async function executeQuery(req: QueryReq, ctx: EngineCtx): Promise<Query
           if (scope.role !== "empresa") forbidden();
         } else if (fn !== "finalizar_rota") forbidden();
       }
+      if (scope) await exigirUnidadesRpc(scope, (req.rpc?.args ?? {}) as Record<string, unknown>);
       return await runRpc(req, scope?.uid ?? null, scope?.autor);
     }
 
@@ -1741,7 +1819,9 @@ export async function executeQuery(req: QueryReq, ctx: EngineCtx): Promise<Query
       if (!scope) return null;
       const r = ruleFor(pol?.update, scope.role);
       if (r === undefined || r === false) return forbidden();
-      return r === true ? null : r(req.table, scope.P, scope.uid);
+      const base = r === true ? null : r(req.table, scope.P, scope.uid);
+      const un = unidadeSql(req.table, req.table, scope);
+      return [base, un].filter(Boolean).map((s) => `(${s})`).join(" and ") || null;
     }
 
     let stmt: string;
@@ -1756,6 +1836,7 @@ export async function executeQuery(req: QueryReq, ctx: EngineCtx): Promise<Query
         if (ins === undefined || ins === false) forbidden();
         for (const r of rows) {
           if (forced) for (const c of Object.keys(forced)) if (r[c] === undefined || r[c] === null) r[c] = scope.uid;
+          await exigirUnidadeLinha(req.table, r, scope);
           if (typeof ins === "function") {
             const err = await ins(r, scope.uid, query);
             if (err) forbidden(err);
@@ -1820,6 +1901,8 @@ export async function executeQuery(req: QueryReq, ctx: EngineCtx): Promise<Query
         const r = ruleFor(pol?.delete, scope.role);
         if (r === undefined || r === false) forbidden();
         if (typeof r === "function") pred = r(req.table, scope.P, scope.uid);
+        const un = unidadeSql(req.table, req.table, scope);
+        if (un) pred = pred ? `(${pred}) and (${un})` : un;
       }
       const where = buildWhere(req.filters, req.table, params, req.table, scope);
       if (!where.length) throw new Error("delete sem filtro não é permitido");
@@ -2044,10 +2127,10 @@ export async function resgatarConvite(email: string, codigo: string, senha: stri
 
 
 /** Funcionário ativo → id da empresa onde trabalha (ou null), e se ele também atua como entregador. */
-export async function empresaDoOperador(userId: string): Promise<{ empresaId: string; nome: string | null; entregador: boolean; cargo: string } | null> {
+export async function empresaDoOperador(userId: string): Promise<{ empresaId: string; nome: string | null; entregador: boolean; cargo: string; todasUnidades: boolean; unidades: string[] } | null> {
   await garantirTabelas();
-  const r = await query(`select "empresa_id", "nome", "entregador", "cargo" from "equipe_empresa" where "user_id" = $1 and "ativo"`, [userId]);
-  return r[0] ? { empresaId: String(r[0].empresa_id), nome: r[0].nome ?? null, entregador: !!r[0].entregador, cargo: r[0].cargo === "supervisor" ? "supervisor" : "funcionario" } : null;
+  const r = await query(`select "empresa_id", "nome", "entregador", "cargo", "todas_unidades", "unidades" from "equipe_empresa" where "user_id" = $1 and "ativo"`, [userId]);
+  return r[0] ? { empresaId: String(r[0].empresa_id), nome: r[0].nome ?? null, entregador: !!r[0].entregador, cargo: r[0].cargo === "supervisor" ? "supervisor" : "funcionario", todasUnidades: r[0].todas_unidades !== false, unidades: (r[0].unidades ?? []).map(String) } : null;
 }
 
 /** Contexto de acesso da sessão. Funcionário com perfil de entregador pode pedir o modo "entregador" (acesso só aos próprios dados). */
@@ -2061,7 +2144,9 @@ export async function contextoDaSessao(user: { id: string; role?: string | null 
   const emp = await empresaDoOperador(user.id);
   if (!emp) return { userId: user.id, role: "operador" };
   if (modo === "entregador" && emp.entregador) return { userId: user.id, role: "entregador" };
-  return { userId: emp.empresaId, role: "empresa", operador: emp.cargo !== "supervisor", equipe: true, autor: user.id };
+  const restrito = !emp.todasUnidades;
+  // Etapa 1: o financeiro ainda não é separado por unidade; supervisor limitado a algumas unidades fica sem financeiro até lá
+  return { userId: emp.empresaId, role: "empresa", operador: emp.cargo !== "supervisor" || restrito, equipe: true, autor: user.id, unidades: restrito ? emp.unidades : null };
 }
 
 
