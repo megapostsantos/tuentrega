@@ -1,3 +1,4 @@
+import { FiliaisPendentesAdmin } from "@/components/FiliaisPendentesAdmin";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { Loader2, Check, X, Building2, Bike, Link2, ShieldAlert, Trash2, Eye } from "lucide-react";
@@ -77,7 +78,8 @@ function CadastrosPage() {
 
   return (
     <div className="space-y-4 p-4 sm:p-6">
-      <PageHeader title="Cadastros" description="Aprove manualmente quem se cadastra na plataforma" />
+      <PageHeader title="Cadastros" description="Aprove manualmente quem se cadastra na plataforma e as filiais que as empresas pedem" />
+      <FiliaisPendentesAdmin />
       <div className="rounded-xl border border-primary/40 bg-primary/10 p-3 text-xs">
         <strong>Como funciona:</strong> quem se cadastra por conta própria fica <em>pendente</em> e não acessa nada até você aprovar. Parceiros e funcionários <em>convidados por uma empresa</em> entram direto e ficam <strong>vinculados a ela</strong> (só veem as ofertas dela).
       </div>

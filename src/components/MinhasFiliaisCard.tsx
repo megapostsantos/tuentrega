@@ -17,6 +17,7 @@ type Filial = {
   whatsapp: string | null;
   ativa: boolean;
   pendente_aprovacao: boolean;
+  recusada_motivo?: string | null;
 };
 
 export function MinhasFiliaisCard({ empresaId }: { empresaId: string }) {
@@ -30,7 +31,7 @@ export function MinhasFiliaisCard({ empresaId }: { empresaId: string }) {
     setLoading(true);
     const { data } = await (supabase as any)
       .from("filiais")
-      .select("id, nome, cidade, estado, responsavel, whatsapp, ativa, pendente_aprovacao")
+      .select("id, nome, cidade, estado, responsavel, whatsapp, ativa, pendente_aprovacao, recusada_motivo")
       .eq("empresa_id", empresaId)
       .order("created_at", { ascending: false });
     setRows(data ?? []);
@@ -41,19 +42,12 @@ export function MinhasFiliaisCard({ empresaId }: { empresaId: string }) {
   async function solicitar() {
     if (!form.nome.trim()) return toast.error("Informe o nome da filial");
     setSaving(true);
-    const { error } = await (supabase as any).from("filiais").insert({
-      empresa_id: empresaId,
-      nome: form.nome.trim(),
-      cidade: form.cidade || null,
-      estado: form.estado ? form.estado.toUpperCase() : null,
-      responsavel: form.responsavel || null,
-      whatsapp: form.whatsapp || null,
-      ativa: false,
-      pendente_aprovacao: true,
+    const { error } = await (supabase as any).rpc("solicitar_filial", {
+      nome: form.nome.trim(), cidade: form.cidade, estado: form.estado, responsavel: form.responsavel, whatsapp: form.whatsapp,
     });
     setSaving(false);
     if (error) return toast.error(error.message);
-    toast.success("Solicitação enviada! Aguarde a aprovação do administrador.");
+    toast.success("Solicitação enviada! A TuEntrega foi avisada e você será notificado quando for aprovada.");
     setForm({ nome: "", cidade: "", estado: "", responsavel: "", whatsapp: "" });
     setShowForm(false);
     load();
@@ -103,6 +97,8 @@ export function MinhasFiliaisCard({ empresaId }: { empresaId: string }) {
                   <div className="font-medium text-sm">{f.nome}</div>
                   {f.pendente_aprovacao ? (
                     <Badge variant="outline" className="bg-amber-500/15 text-amber-600 border-amber-500/30 text-[10px]">Aguardando aprovação</Badge>
+                  ) : f.recusada_motivo ? (
+                    <Badge variant="outline" className="bg-red-500/10 text-red-600 border-red-500/30 text-[10px]">Recusada</Badge>
                   ) : f.ativa ? (
                     <Badge variant="outline" className="bg-success/15 text-success border-success/30 text-[10px]">Ativa</Badge>
                   ) : (
@@ -114,6 +110,7 @@ export function MinhasFiliaisCard({ empresaId }: { empresaId: string }) {
                   {f.responsavel && ` · ${f.responsavel}`}
                   {f.whatsapp && ` · ${f.whatsapp}`}
                 </div>
+                {f.recusada_motivo && !f.pendente_aprovacao && <div className="mt-1 text-xs text-red-600">Motivo: {f.recusada_motivo}</div>}
               </div>
             ))}
           </div>

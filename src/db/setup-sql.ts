@@ -2316,4 +2316,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS "fin_lanc_recorrencia_unique" ON "financeiro_l
 CREATE UNIQUE INDEX IF NOT EXISTS "pag_equipe_recorrencia_unique" ON "pagamentos_equipe" ("recorrencia_id","mes_ref") WHERE "recorrencia_id" IS NOT NULL;
 -- @@
 CREATE TABLE IF NOT EXISTS "recorrencias_puladas" ("empresa_id" text NOT NULL, "recorrencia_id" uuid NOT NULL, "mes_ref" text NOT NULL, PRIMARY KEY ("recorrencia_id","mes_ref"));
+-- @@
+ALTER TABLE "filiais" ADD COLUMN IF NOT EXISTS "recusada_motivo" text;
 `;

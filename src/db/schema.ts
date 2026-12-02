@@ -830,6 +830,7 @@ export const filiais = pgTable("filiais", {
   whatsapp: text("whatsapp"),
   ativa: boolean("ativa").notNull().default(true),
   pendenteAprovacao: boolean("pendente_aprovacao").notNull().default(false),
+  recusadaMotivo: text("recusada_motivo"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });

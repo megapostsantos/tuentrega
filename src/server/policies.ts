@@ -482,7 +482,13 @@ export const POLICIES: Record<string, Policy> = {
   },
   auditoria_faixas: apenasEmpresa(),
   financeiro_lancamentos: apenasEmpresa(),
-  filiais: apenasEmpresa(),
+  // filial: a empresa só SOLICITA (rpc solicitar_filial); aprovar/ativar é do administrador da plataforma
+  filiais: {
+    read: { empresa: eq("empresa_id") },
+    update: { empresa: eq("empresa_id") },
+    updateCols: { empresa: ["nome", "cidade", "estado", "responsavel", "whatsapp", "cep", "rua", "numero", "updated_at"] },
+    delete: { empresa: eq("empresa_id") },
+  },
 
   eventos_agenda: {
     ...apenasEmpresa(),

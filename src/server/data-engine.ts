@@ -684,6 +684,7 @@ const DDL_LAZY: string[] = [
   `CREATE TABLE IF NOT EXISTS "recorrencias_puladas" ("empresa_id" text NOT NULL, "recorrencia_id" uuid NOT NULL, "mes_ref" text NOT NULL, PRIMARY KEY ("recorrencia_id","mes_ref"));`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "fin_lanc_recorrencia_unique" ON "financeiro_lancamentos" ("recorrencia_id","mes_ref") WHERE "recorrencia_id" IS NOT NULL;`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "pag_equipe_recorrencia_unique" ON "pagamentos_equipe" ("recorrencia_id","mes_ref") WHERE "recorrencia_id" IS NOT NULL;`,
+  `ALTER TABLE "filiais" ADD COLUMN IF NOT EXISTS "recusada_motivo" text;`,
   `ALTER TABLE "pagamentos" ADD COLUMN IF NOT EXISTS "adicional" numeric DEFAULT 0 NOT NULL;`,
   `ALTER TABLE "pagamentos" ADD COLUMN IF NOT EXISTS "adicional_motivo" text;`,
   `ALTER TABLE "operacoes" ADD COLUMN IF NOT EXISTS "recebido_em" timestamp;`,
@@ -1318,6 +1319,25 @@ async function limparMeusDados(uid: string | null, args: Record<string, unknown>
 }
 
 
+
+/** Empresa solicita uma filial: fica pendente até o administrador aprovar, e o administrador é avisado. */
+async function solicitarFilial(uid: string | null, args: Record<string, unknown>): Promise<QueryResp> {
+  if (!uid) throw new Error("Informe a empresa");
+  const t = (v: unknown, max: number) => { const s = String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max); return s || null; };
+  const nome = t(args.nome, 80);
+  if (!nome) throw new Error("Informe o nome da filial");
+  const emp = await query(`select coalesce("nome_fantasia","razao_social") as nome from "empresas" where "id" = $1`, [uid]);
+  if (!emp.length) throw new Error("Empresa não encontrada");
+  const dup = await query(`select 1 from "filiais" where "empresa_id" = $1 and lower("nome") = lower($2) and ("pendente_aprovacao" or "ativa")`, [uid, nome]);
+  if (dup.length) throw new Error("Já existe uma filial (ou solicitação) com este nome");
+  await runTransaction([
+    { text: `insert into "filiais" ("empresa_id","nome","cidade","estado","responsavel","whatsapp","ativa","pendente_aprovacao") values ($1,$2,$3,$4,$5,$6,false,true)`,
+      params: [uid, nome, t(args.cidade, 60), t(args.estado, 2)?.toUpperCase() ?? null, t(args.responsavel, 80), t(args.whatsapp, 30)] },
+    { text: `insert into "admin_notifications" ("type","title","body","link") values ('filial_solicitada',$1,$2,'/admin/cadastros')`, params: ["Filial aguardando aprovação", `${emp[0].nome} solicitou a filial ${nome}`] },
+  ]);
+  return { data: { ok: true }, error: null, count: null };
+}
+
 /** Edita uma rota que ainda não saiu: troca o nome e/ou o parceiro (ou devolve ao mercado). */
 async function editarRota(uid: string | null, args: Record<string, unknown>): Promise<QueryResp> {
   if (!uid) throw new Error("Informe a empresa");
@@ -1560,6 +1580,7 @@ async function runRpc(req: QueryReq, uid: string | null, autor?: string): Promis
   if (fn === "limpar_meus_dados") return await limparMeusDados(uid, args);
   if (fn === "limpar_historico_rotas") return await limparHistoricoRotas(uid, args);
   if (fn === "editar_rota") return await editarRota(uid, args);
+  if (fn === "solicitar_filial") return await solicitarFilial(uid, args);
   if (fn === "gerar_recorrencias") { if (!uid) throw new Error("Informe a empresa"); const { gerarRecorrencias } = await import("./recorrencias"); return { data: { criados: await gerarRecorrencias(uid) }, error: null, count: null }; }
   if (fn === "entregas_do_membro") { if (!uid) throw new Error("Informe a empresa"); const { entregasDoMembro } = await import("./recorrencias"); return { data: await entregasDoMembro(uid, String(args._membro_id ?? ""), String(args._mes ?? "")), error: null, count: null }; }
   if (fn === "candidatar_oferta") return await candidatarOferta(uid, args);
@@ -1633,7 +1654,7 @@ export async function executeQuery(req: QueryReq, ctx: EngineCtx): Promise<Query
           if (scope.role === "empresa") forbidden();
         } else if (fn === "salvar_ordem_rota") {
           if (scope.role !== "empresa" && scope.role !== "entregador") forbidden();
-        } else if (fn === "mover_pacotes" || fn === "publicar_rotas" || fn === "ajustar_pacotes_rota" || fn === "fechar_rota_gestor" || fn === "cadastrar_membro_equipe" || fn === "decidir_zona" || fn === "decidir_candidatura" || fn === "limpar_meus_dados" || fn === "limpar_historico_rotas" || fn === "editar_rota" || fn === "gerar_recorrencias" || fn === "entregas_do_membro" || fn === "definir_membro_entregador" || fn === "eliminar_rota" || fn === "receber_devolucao" || fn === "cadastrar_entregador_gerenciado" || fn === "sugerir_valor" || fn === "decidir_sugestao_valor" || fn === "remover_parceiro" || fn === "remover_membro_equipe" || fn === "atualizar_email_convite") {
+        } else if (fn === "mover_pacotes" || fn === "publicar_rotas" || fn === "ajustar_pacotes_rota" || fn === "fechar_rota_gestor" || fn === "cadastrar_membro_equipe" || fn === "decidir_zona" || fn === "decidir_candidatura" || fn === "limpar_meus_dados" || fn === "limpar_historico_rotas" || fn === "editar_rota" || fn === "solicitar_filial" || fn === "gerar_recorrencias" || fn === "entregas_do_membro" || fn === "definir_membro_entregador" || fn === "eliminar_rota" || fn === "receber_devolucao" || fn === "cadastrar_entregador_gerenciado" || fn === "sugerir_valor" || fn === "decidir_sugestao_valor" || fn === "remover_parceiro" || fn === "remover_membro_equipe" || fn === "atualizar_email_convite") {
           if (scope.role !== "empresa") forbidden();
         } else if (fn !== "finalizar_rota") forbidden();
       }
