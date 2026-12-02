@@ -32,6 +32,9 @@ ok("nem os próprios dados pelo motor", !!r.error, r);
 // empresa nova
 await pg.query(`insert into "user" (id,name,email,role) values ('NOVAE','Nova Empresa','e@x.com','entregador')`);
 r = await registerProfile({ id: "NOVAE", name: "Nova Empresa", role: "entregador" }, "empresa", { razao_social: "Nova LTDA", cnpj: "00000000000191" });
+
+{ const t = (await pg.query(`select (trial_ends_at - created_at) between interval '13 days' and interval '14 days 1 hour' as ok from empresas where id='NOVAE'`)).rows[0] as any;
+  ok("empresa nova nasce com 14 dias de teste grátis (não vencido na criação)", t?.ok === true, t); }
 ok("empresa nova também fica pendente", r.ok === true && (await statusAprovacao("NOVAE")) === "pendente", r);
 
 // conta criada sem concluir o cadastro (sem registro) também é bloqueada

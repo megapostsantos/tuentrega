@@ -685,6 +685,7 @@ const DDL_LAZY: string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS "fin_lanc_recorrencia_unique" ON "financeiro_lancamentos" ("recorrencia_id","mes_ref") WHERE "recorrencia_id" IS NOT NULL;`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "pag_equipe_recorrencia_unique" ON "pagamentos_equipe" ("recorrencia_id","mes_ref") WHERE "recorrencia_id" IS NOT NULL;`,
   `ALTER TABLE "filiais" ADD COLUMN IF NOT EXISTS "recusada_motivo" text;`,
+  `UPDATE "empresas" SET "trial_ends_at" = "created_at" + interval '14 days' WHERE "trial_ends_at" <= "created_at" + interval '1 minute';`,
   `ALTER TABLE "pagamentos" ADD COLUMN IF NOT EXISTS "adicional" numeric DEFAULT 0 NOT NULL;`,
   `ALTER TABLE "pagamentos" ADD COLUMN IF NOT EXISTS "adicional_motivo" text;`,
   `ALTER TABLE "operacoes" ADD COLUMN IF NOT EXISTS "recebido_em" timestamp;`,
@@ -1952,6 +1953,7 @@ export async function registerProfile(
     const row: Record<string, unknown> = { id: user.id };
     for (const f of EMPRESA_FIELDS) row[f] = clean(data[f]);
     row.razao_social = row.razao_social ?? user.name;
+    row.trial_ends_at = new Date(Date.now() + 14 * 86400000).toISOString(); // "14 dias grátis" prometidos no cadastro
     stmts.push(insertStmt("empresas", row));
   } else {
     const row: Record<string, unknown> = { id: user.id };

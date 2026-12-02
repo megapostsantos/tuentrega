@@ -44,11 +44,11 @@ function AdminDashboard() {
         const d = new Date(); d.setDate(1); d.setHours(0, 0, 0, 0); return d.toISOString();
       })();
 
-      const [empAtivasTrial, empAtivasPlano, entCount, entregasMes, planos, empPlanos] = await Promise.all([
-        // Empresas ativas: trial não expirado
+      const [empAtivasTrial, empAtivasPlano, entCount, entregasMes, planos, empPlanos, empTodas, empAtivas] = await Promise.all([
+        // Empresas em teste grátis (ativas, ainda dentro do prazo)
         sb.from("empresas").select("id", { count: "exact", head: true })
           .eq("status", "ativo").eq("plano", "free").gt("trial_ends_at", nowIso),
-        // Empresas ativas: plano pago
+        // Empresas com plano pago
         sb.from("empresas").select("id", { count: "exact", head: true })
           .eq("status", "ativo").neq("plano", "free"),
         sb.from("entregadores").select("id", { count: "exact", head: true }),
@@ -56,6 +56,8 @@ function AdminDashboard() {
           .eq("status", "completed").gte("created_at", monthStart),
         sb.from("plans").select("id, price_cents"),
         sb.from("empresas").select("plano").eq("status", "ativo").neq("plano", "free"),
+        sb.from("empresas").select("id", { count: "exact", head: true }),
+        sb.from("empresas").select("id", { count: "exact", head: true }).eq("status", "ativo"),
       ]);
 
       const planMap = new Map<string, number>();
@@ -65,7 +67,10 @@ function AdminDashboard() {
       );
 
       return {
-        empresasAtivas: (empAtivasTrial.count ?? 0) + (empAtivasPlano.count ?? 0),
+        empresasAtivas: empAtivas.count ?? 0,
+        empresasTotal: empTodas.count ?? 0,
+        empresasPagas: empAtivasPlano.count ?? 0,
+        empresasTeste: empAtivasTrial.count ?? 0,
         entregadoresTotal: entCount.count ?? 0,
         entregasMes: entregasMes.count ?? 0,
         mrrCents,
@@ -215,7 +220,7 @@ function AdminDashboard() {
         ) : (
           <>
             <StatCard icon={Building2} label="Empresas ativas" value={String(s?.empresasAtivas ?? 0)}
-              hint="Trial vigente ou plano pago" />
+              hint={`${s?.empresasTotal ?? 0} cadastradas · ${s?.empresasPagas ?? 0} com plano pago · ${s?.empresasTeste ?? 0} em teste grátis`} />
             <StatCard icon={Users} label="Entregadores" value={String(s?.entregadoresTotal ?? 0)} />
             <StatCard icon={Truck} label="Entregas no mês" value={String(s?.entregasMes ?? 0)}
               hint="Ofertas concluídas" />
