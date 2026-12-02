@@ -235,8 +235,8 @@ function EquipePage() {
       </Tabs>
 
       <UnidadesMembroDialog membro={uniAlvo} filiais={filiaisAtivas} onClose={() => setUniAlvo(null)} onSaved={load} />
-      <RemuneracaoDialog membro={remAlvo} onClose={() => setRemAlvo(null)} onSaved={load} />
-      {user?.id && <PagamentoFuncionarioDialog membro={pagAlvo} empresaId={user.id} onClose={() => setPagAlvo(null)} onSaved={() => setVersaoPag((v) => v + 1)} />}
+      <RemuneracaoDialog membro={remAlvo} filiais={filiaisAtivas} onClose={() => setRemAlvo(null)} onSaved={load} />
+      {user?.id && <PagamentoFuncionarioDialog membro={pagAlvo} filiais={filiaisAtivas} empresaId={user.id} onClose={() => setPagAlvo(null)} onSaved={() => setVersaoPag((v) => v + 1)} />}
       <EmailConviteDialog alvo={emailAlvo} onClose={() => setEmailAlvo(null)} onSaved={() => { setEmailAlvo(null); load(); }} />
 
       <Card>

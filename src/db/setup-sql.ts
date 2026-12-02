@@ -2346,4 +2346,16 @@ UPDATE "rotas_operacao" r SET "filial_id" = o."filial_id" FROM "operacoes" o WHE
 UPDATE "ofertas" r SET "filial_id" = o."filial_id" FROM "operacoes" o WHERE r."filial_id" IS NULL AND o."filial_id" IS NOT NULL AND o."id"::text = r."operacao_id"::text;
 -- @@
 UPDATE "alocacoes" r SET "filial_id" = o."filial_id" FROM "operacoes" o WHERE r."filial_id" IS NULL AND o."filial_id" IS NOT NULL AND o."id"::text = r."operacao_id"::text;
+-- @@
+ALTER TABLE "financeiro_lancamentos" ADD COLUMN IF NOT EXISTS "filial_id" uuid;
+-- @@
+ALTER TABLE "pagamentos" ADD COLUMN IF NOT EXISTS "filial_id" uuid;
+-- @@
+ALTER TABLE "pagamentos_equipe" ADD COLUMN IF NOT EXISTS "filial_id" uuid;
+-- @@
+ALTER TABLE "recorrencias" ADD COLUMN IF NOT EXISTS "filial_id" uuid;
+-- @@
+ALTER TABLE "sugestoes_valor" ADD COLUMN IF NOT EXISTS "filial_id" uuid;
+-- @@
+UPDATE "pagamentos" p SET "filial_id" = (SELECT o."filial_id" FROM "ofertas" o WHERE o."id" = p."ofertas_ids"[1]) WHERE p."filial_id" IS NULL AND cardinality(p."ofertas_ids") > 0;
 `;

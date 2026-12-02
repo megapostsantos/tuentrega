@@ -71,13 +71,16 @@ function forbidden(msg = "Sem permissão"): never {
 
 // ---------- unidades (matriz e filiais) ----------
 // Cada filial funciona como uma empresa apartada: quem não tem a habilitação não vê, não altera nem cria nada nela.
-const UNIDADE_DIRETA = new Set(["operacoes", "rotas_operacao", "ofertas", "alocacoes"]);
+const UNIDADE_DIRETA = new Set(["operacoes", "rotas_operacao", "ofertas", "alocacoes", "financeiro_lancamentos", "pagamentos", "pagamentos_equipe", "recorrencias", "sugestoes_valor"]);
+// tabelas financeiras da EMPRESA (não de uma unidade): supervisor limitado a algumas unidades não acessa
+const SO_DONO_OU_TODAS = new Set(["extratos_mensais", "antecipacoes", "config_pagamento", "dispatcher_commissions", "dispatcher_team", "dispatcher_alocacoes", "ofertas_privadas_config"]);
 const UNIDADE_VIA_OFERTA = new Set(["entregas_pacotes", "candidaturas", "ofertas_recusas", "entregas_ocorrencias"]);
 
 /** Condição SQL que limita a linha às unidades habilitadas da pessoa (null = sem limite). */
 function unidadeSql(table: string, alias: string, scope: Scope | null): string | null {
   if (!scope?.unidades || scope.role !== "empresa") return null;
   const direta = UNIDADE_DIRETA.has(table), viaOferta = UNIDADE_VIA_OFERTA.has(table);
+  if (table === "recorrencias_puladas") return `exists (select 1 from "recorrencias" _ur where _ur."id" = "${alias}"."recorrencia_id" and coalesce(_ur."filial_id"::text, 'matriz') = any(${scope.P(scope.unidades)}::text[]))`;
   if (!direta && !viaOferta && table !== "filiais") return null; // só cria o parâmetro quando a tabela é mesmo limitada
   const u = `${scope.P(scope.unidades)}::text[]`;
   if (direta) return `coalesce("${alias}"."filial_id"::text, 'matriz') = any(${u})`;
@@ -91,7 +94,8 @@ const unidadePermitida = (scope: Scope, filial: unknown) => !scope.unidades || s
 async function exigirUnidadeLinha(table: string, row: Record<string, unknown>, scope: Scope) {
   if (!scope.unidades || scope.role !== "empresa") return;
   const nega = () => forbidden("Você não tem acesso a esta unidade");
-  if (table === "operacoes") { if (!unidadePermitida(scope, row.filial_id)) nega(); return; }
+  if (table === "operacoes" || table === "financeiro_lancamentos" || table === "pagamentos" || table === "pagamentos_equipe" || table === "recorrencias") { if (!unidadePermitida(scope, row.filial_id)) nega(); return; }
+  if (table === "recorrencias_puladas" && row.recorrencia_id) { const r = await query(`select "filial_id" from "recorrencias" where "id"::text = $1 and "empresa_id" = $2`, [String(row.recorrencia_id), scope.uid]); if (r[0] && !unidadePermitida(scope, r[0].filial_id)) nega(); return; }
   if (table === "rotas_operacao" || table === "ofertas" || table === "alocacoes") {
     if (row.filial_id != null && !unidadePermitida(scope, row.filial_id)) nega();
     if (row.operacao_id) {
@@ -107,7 +111,7 @@ async function exigirUnidadeLinha(table: string, row: Record<string, unknown>, s
 }
 
 /** Funções (RPC) que recebem ids de rota/oferta/operação/pacote/candidatura: confere a unidade antes de executar. */
-async function exigirUnidadesRpc(scope: Scope, args: Record<string, unknown>) {
+async function exigirUnidadesRpc(scope: Scope, args: Record<string, unknown>, fn?: string) {
   if (!scope.unidades || scope.role !== "empresa") return;
   const lista = (v: unknown) => (Array.isArray(v) ? v : v == null || v === "" ? [] : [v]).map(String).filter(Boolean);
   const checa = async (sql: string, ids: string[]) => {
@@ -119,12 +123,14 @@ async function exigirUnidadesRpc(scope: Scope, args: Record<string, unknown>) {
   await checa(`select "filial_id" from "ofertas" where "id"::text = any($1::text[]) and "empresa_id" = $2`, lista(args._oferta_id));
   await checa(`select "filial_id" from "operacoes" where "id"::text = any($1::text[]) and "empresa_id" = $2`, lista(args._operacao_id));
   await checa(`select o."filial_id" from "entregas_pacotes" p join "ofertas" o on o."id"::text = p."oferta_id"::text where p."id"::text = any($1::text[]) and o."empresa_id" = $2`, lista(args._pacote_ids));
+  if (fn === "decidir_sugestao_valor") await checa(`select "filial_id" from "sugestoes_valor" where "id"::text = any($1::text[]) and "empresa_id" = $2`, lista(args.id));
   await checa(`select o."filial_id" from "candidaturas" c join "ofertas" o on o."id"::text = c."oferta_id"::text where c."id"::text = any($1::text[]) and o."empresa_id" = $2`, lista(args._candidatura_id));
 }
 
 function readGuard(table: string, alias: string, scope: Scope | null): { deny: boolean; sql?: string } {
   if (!scope) return { deny: false };
   if (scope.operador && OPERADOR_NEGADAS.has(table)) return { deny: true };
+  if (scope.unidades && scope.role === "empresa" && SO_DONO_OU_TODAS.has(table)) return { deny: true };
   const rule = ruleFor(POLICIES[table]?.read, scope.role);
   if (rule === undefined || rule === false) return { deny: true };
   const partes: string[] = [];
@@ -759,6 +765,12 @@ const DDL_LAZY: string[] = [
   `UPDATE "rotas_operacao" r SET "filial_id" = o."filial_id" FROM "operacoes" o WHERE r."filial_id" IS NULL AND o."filial_id" IS NOT NULL AND o."id"::text = r."operacao_id"::text;`,
   `UPDATE "ofertas" r SET "filial_id" = o."filial_id" FROM "operacoes" o WHERE r."filial_id" IS NULL AND o."filial_id" IS NOT NULL AND o."id"::text = r."operacao_id"::text;`,
   `UPDATE "alocacoes" r SET "filial_id" = o."filial_id" FROM "operacoes" o WHERE r."filial_id" IS NULL AND o."filial_id" IS NOT NULL AND o."id"::text = r."operacao_id"::text;`,
+  `ALTER TABLE "financeiro_lancamentos" ADD COLUMN IF NOT EXISTS "filial_id" uuid;`,
+  `ALTER TABLE "pagamentos" ADD COLUMN IF NOT EXISTS "filial_id" uuid;`,
+  `ALTER TABLE "pagamentos_equipe" ADD COLUMN IF NOT EXISTS "filial_id" uuid;`,
+  `ALTER TABLE "recorrencias" ADD COLUMN IF NOT EXISTS "filial_id" uuid;`,
+  `ALTER TABLE "sugestoes_valor" ADD COLUMN IF NOT EXISTS "filial_id" uuid;`,
+  `UPDATE "pagamentos" p SET "filial_id" = (SELECT o."filial_id" FROM "ofertas" o WHERE o."id" = p."ofertas_ids"[1]) WHERE p."filial_id" IS NULL AND cardinality(p."ofertas_ids") > 0;`,
   `ALTER TABLE "filiais" ADD COLUMN IF NOT EXISTS "recusada_motivo" text;`,
   `UPDATE "empresas" SET "trial_ends_at" = "created_at" + interval '14 days' WHERE "trial_ends_at" <= "created_at" + interval '1 minute';`,
   `ALTER TABLE "pagamentos" ADD COLUMN IF NOT EXISTS "adicional" numeric DEFAULT 0 NOT NULL;`,
@@ -1127,15 +1139,15 @@ async function sugerirValor(uid: string | null, autor: string | null, args: Reco
   const v = Math.round(Number(args.valor_por_pacote) * 100) / 100;
   if (!(v > 0 && v < 1000)) throw new Error("Informe um valor por pacote válido");
   const alvo = tipo === "rota"
-    ? await query(`select "nome" as titulo, "quantidade_pacotes" as q from "rotas_operacao" where "id"::text = $1 and "empresa_id" = $2 and "status" in ('draft','open')`, [id, uid])
-    : await query(`select "titulo", "quantidade_pacotes" as q from "ofertas" where "id"::text = $1 and "empresa_id" = $2 and "status" = 'open'`, [id, uid]);
+    ? await query(`select "nome" as titulo, "quantidade_pacotes" as q, "filial_id" from "rotas_operacao" where "id"::text = $1 and "empresa_id" = $2 and "status" in ('draft','open')`, [id, uid])
+    : await query(`select "titulo", "quantidade_pacotes" as q, "filial_id" from "ofertas" where "id"::text = $1 and "empresa_id" = $2 and "status" = 'open'`, [id, uid]);
   if (!alvo[0]) throw new Error("Rota ou vaga não encontrada, ou já fechada");
   const nome = autor ? ((await query(`select "name" from "user" where "id" = $1`, [autor]))[0]?.name ?? null) : null;
   await query(`update "sugestoes_valor" set "status" = 'substituida' where "alvo_tipo" = $1 and "alvo_id" = $2 and "status" = 'pendente'`, [tipo, id]);
   await query(
-    `insert into "sugestoes_valor" ("empresa_id","autor_id","autor_nome","alvo_tipo","alvo_id","titulo","quantidade_pacotes","valor_por_pacote","motivo")
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-    [uid, autor, nome, tipo, id, alvo[0].titulo, Number(alvo[0].q ?? 0), v, args.motivo ? String(args.motivo).trim().slice(0, 300) : null],
+    `insert into "sugestoes_valor" ("empresa_id","autor_id","autor_nome","alvo_tipo","alvo_id","titulo","quantidade_pacotes","valor_por_pacote","motivo","filial_id")
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    [uid, autor, nome, tipo, id, alvo[0].titulo, Number(alvo[0].q ?? 0), v, args.motivo ? String(args.motivo).trim().slice(0, 300) : null, alvo[0].filial_id ?? null],
   );
   return { data: { ok: true }, error: null, count: null };
 }
@@ -1736,7 +1748,7 @@ export async function executeQuery(req: QueryReq, ctx: EngineCtx): Promise<Query
           if (scope.role !== "empresa") forbidden();
         } else if (fn !== "finalizar_rota") forbidden();
       }
-      if (scope) await exigirUnidadesRpc(scope, (req.rpc?.args ?? {}) as Record<string, unknown>);
+      if (scope) await exigirUnidadesRpc(scope, (req.rpc?.args ?? {}) as Record<string, unknown>, req.rpc?.fn);
       return await runRpc(req, scope?.uid ?? null, scope?.autor);
     }
 
@@ -1806,6 +1818,7 @@ export async function executeQuery(req: QueryReq, ctx: EngineCtx): Promise<Query
     if (scope?.equipe) {
       if (OPERADOR_SEM_ESCRITA.has(req.table) || req.op === "delete") forbidden("Somente o dono da empresa pode fazer isso");
       if (scope.operador && OPERADOR_NEGADAS.has(req.table)) forbidden("Somente o dono ou o supervisor podem fazer isso");
+      if (scope.unidades && SO_DONO_OU_TODAS.has(req.table)) forbidden("Somente o dono ou quem tem todas as unidades pode fazer isso");
     }
     let vpOperador = 0;
     if (scope?.operador && ["operacoes", "rotas_operacao", "ofertas", "agenda_previsoes"].includes(req.table) && (req.op === "insert" || req.op === "upsert")) {
@@ -2145,8 +2158,8 @@ export async function contextoDaSessao(user: { id: string; role?: string | null 
   if (!emp) return { userId: user.id, role: "operador" };
   if (modo === "entregador" && emp.entregador) return { userId: user.id, role: "entregador" };
   const restrito = !emp.todasUnidades;
-  // Etapa 1: o financeiro ainda não é separado por unidade; supervisor limitado a algumas unidades fica sem financeiro até lá
-  return { userId: emp.empresaId, role: "empresa", operador: emp.cargo !== "supervisor" || restrito, equipe: true, autor: user.id, unidades: restrito ? emp.unidades : null };
+  // financeiro por unidade: supervisor limitado vê e lança só o dinheiro das unidades dele
+  return { userId: emp.empresaId, role: "empresa", operador: emp.cargo !== "supervisor", equipe: true, autor: user.id, unidades: restrito ? emp.unidades : null };
 }
 
 

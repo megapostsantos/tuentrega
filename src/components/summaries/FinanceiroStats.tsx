@@ -1,3 +1,4 @@
+import { naUnidade } from "@/lib/unidade";
 import { useQuery } from "@tanstack/react-query";
 import { DollarSign, CheckCircle2, Clock, Users } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
@@ -9,21 +10,23 @@ function startOfMonthISO() {
   const d = new Date(); d.setDate(1); d.setHours(0, 0, 0, 0); return d.toISOString();
 }
 
-export function FinanceiroStats({ empresaId }: { empresaId?: string }) {
+export function FinanceiroStats({ empresaId, unidade = "todas" }: { empresaId?: string; unidade?: string }) {
   const q = useQuery({
-    queryKey: ["financeiro-stats", empresaId],
+    queryKey: ["financeiro-stats", empresaId, unidade],
     queryFn: async () => {
       const sb = supabase as any;
       const monthIso = startOfMonthISO();
       const filtra = (q: any) => (empresaId ? q.eq("empresa_id", empresaId) : q);
 
       const [lanc, pag, ops, devidas] = await Promise.all([
-        filtra(sb.from("financeiro_lancamentos").select("tipo, valor").gte("data_lancamento", monthIso.slice(0, 10))),
-        filtra(sb.from("pagamentos").select("entregador_id, valor_total").gte("data_pagamento", monthIso)),
-        filtra(sb.from("operacoes").select("total_pacotes_sistema, valor_ml_por_pacote").gte("recebido_em", monthIso)),
+        filtra(sb.from("financeiro_lancamentos").select("tipo, valor, filial_id").gte("data_lancamento", monthIso.slice(0, 10))),
+        filtra(sb.from("pagamentos").select("entregador_id, valor_total, filial_id").gte("data_pagamento", monthIso)),
+        filtra(sb.from("operacoes").select("total_pacotes_sistema, valor_ml_por_pacote, filial_id").gte("recebido_em", monthIso)),
         // devido = rota concluída que ainda não foi paga (rota cancelada ou aberta não conta)
-        filtra(sb.from("ofertas").select("valor, payment_status").in("status", ["completed", "closed"])),
+        filtra(sb.from("ofertas").select("valor, payment_status, filial_id").in("status", ["completed", "closed"])),
       ]);
+      const naU = (l: any[] | null) => (l ?? []).filter((r: any) => naUnidade(unidade, r.filial_id));
+      lanc.data = naU(lanc.data); pag.data = naU(pag.data); ops.data = naU(ops.data); devidas.data = naU(devidas.data);
       const soma = (l: any[], f: (r: any) => number) => (l ?? []).reduce((s: number, r: any) => s + f(r), 0);
       // receita = entradas lançadas + recebimentos da origem já marcados como recebidos
       const receita = soma((lanc.data ?? []).filter((r: any) => r.tipo === "entrada"), (r) => Number(r.valor ?? 0))

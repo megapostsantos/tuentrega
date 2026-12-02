@@ -17,6 +17,9 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { PageHeader } from "@/components/PageHeader";
 import { FinanceiroStats } from "@/components/summaries/FinanceiroStats";
+import { SeletorUnidade } from "@/components/SeletorUnidade";
+import { naUnidade, useUnidade } from "@/lib/unidade";
+import { useFiliaisAtivas } from "@/components/UnidadesMembro";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -56,6 +59,7 @@ type Lancamento = {
   entregador_id: string | null;
   created_at: string;
   recorrencia_id?: string | null;
+  filial_id?: string | null;
 };
 
 const CAT_PAGAMENTO_ENTREGADOR = "Pagamento a entregadores";
@@ -112,23 +116,24 @@ function FinanceiroPage() {
 }
 
 /** Quanto a origem (Mercado Livre, Shopee…) ainda vai pagar à empresa pelas operações do período; ao receber, entra sozinho nas entradas. */
-function ReceberDaOrigem({ empresaId, range }: { empresaId: string; range: { from: Date; to: Date } }) {
+function ReceberDaOrigem({ empresaId, range, unidade }: { empresaId: string; range: { from: Date; to: Date }; unidade: string }) {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [valores, setValores] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const key = ["financeiro-previsto", empresaId, range.from.toISOString(), range.to.toISOString()];
-  const { data: ops = [] } = useQuery({
+  const { data: todasOps = [] } = useQuery({
     queryKey: key,
     queryFn: async () => {
       const { data } = await (supabase as any).from("operacoes")
-        .select("id, data_operacao, origem, total_pacotes_sistema, valor_ml_por_pacote")
+        .select("id, data_operacao, origem, total_pacotes_sistema, valor_ml_por_pacote, filial_id")
         .eq("empresa_id", empresaId).is("recebido_em", null)
         .gte("data_operacao", format(range.from, "yyyy-MM-dd")).lte("data_operacao", format(range.to, "yyyy-MM-dd"))
         .order("data_operacao", { ascending: false });
-      return (data ?? []) as { id: string; data_operacao: string; origem: string | null; total_pacotes_sistema: number; valor_ml_por_pacote: number }[];
+      return (data ?? []) as { id: string; data_operacao: string; origem: string | null; total_pacotes_sistema: number; valor_ml_por_pacote: number; filial_id: string | null }[];
     },
   });
+  const ops = todasOps.filter((o) => naUnidade(unidade, o.filial_id));
   const vp = (o: { id: string; valor_ml_por_pacote: number }) => Number(String(valores[o.id] ?? o.valor_ml_por_pacote).replace(",", ".")) || 0;
   const previsto = ops.reduce((s, o) => s + o.total_pacotes_sistema * Number(o.valor_ml_por_pacote || 0), 0);
 
@@ -186,9 +191,9 @@ function ReceberDaOrigem({ empresaId, range }: { empresaId: string; range: { fro
 }
 
 /** Despesas e receitas fixas que se repetem sozinhas todo mês. */
-function RecorrenciasCard({ empresaId }: { empresaId: string }) {
+function RecorrenciasCard({ empresaId, unidade, filiais }: { empresaId: string; unidade: string; filiais: { id: string; nome: string }[] }) {
   const qc = useQueryClient();
-  const { data: regras = [] } = useQuery({
+  const { data: todasRegras = [] } = useQuery({
     queryKey: ["financeiro-recorrencias", empresaId],
     queryFn: async () => {
       const sb = supabase as any;
@@ -215,9 +220,11 @@ function RecorrenciasCard({ empresaId }: { empresaId: string }) {
     if (error) return toast.error(error.message);
     toast.success("Recorrência excluída."); refresh();
   }
+  const regras = todasRegras.filter((r: any) => naUnidade(unidade, r.filial_id));
   if (regras.length === 0) return null;
+  const nomeUnidade = (r: any) => (r.filial_id ? filiais.find((f) => f.id === r.filial_id)?.nome ?? "Filial" : "Matriz");
   const rotulo = (r: any) => r.alvo === "salario" ? `Salário — ${r.nome ?? "funcionário"}` : r.alvo === "entregas" ? `Pagamento por entregas — ${r.nome ?? "funcionário"}` : (r.descricao || r.categoria);
-  const detalhe = (r: any) => r.alvo === "entregas" ? `todo dia ${r.dia}, as entregas do mês anterior` : `${brl(Number(r.valor))} · todo dia ${r.dia}`;
+  const detalhe = (r: any) => (r.alvo === "entregas" ? `todo dia ${r.dia}, as entregas do mês anterior` : `${brl(Number(r.valor))} · todo dia ${r.dia}`) + (filiais.length > 0 ? ` · ${nomeUnidade(r)}` : "");
   return (
     <Card>
       <CardContent className="space-y-2 p-4">
@@ -242,6 +249,44 @@ function RecorrenciasCard({ empresaId }: { empresaId: string }) {
   );
 }
 
+/** Entradas, saídas e saldo de cada unidade; a soma das linhas é o total da empresa. */
+function PorFilial({ linhas, filiais, permitidas }: { linhas: Linha[]; filiais: { id: string; nome: string }[]; permitidas: string[] | null }) {
+  const vistos = new Set(linhas.map((l) => l.filial_id ?? "matriz"));
+  const unidades = [{ id: "matriz", nome: "Matriz" }, ...filiais].filter((u) => !permitidas || permitidas.includes(u.id));
+  const por = unidades.map((u) => {
+    const ls = linhas.filter((l) => (l.filial_id ?? "matriz") === u.id);
+    const e = ls.filter((l) => l.tipo === "entrada").reduce((s, l) => s + Number(l.valor), 0);
+    const s = ls.filter((l) => l.tipo === "saida").reduce((x, l) => x + Number(l.valor), 0);
+    return { ...u, e, s, saldo: e - s };
+  }).filter((u) => unidades.length <= 1 || u.e !== 0 || u.s !== 0 || u.id === "matriz");
+  const tot = por.reduce((a, u) => ({ e: a.e + u.e, s: a.s + u.s }), { e: 0, s: 0 });
+  if (filiais.length === 0) return null;
+  return (
+    <Card>
+      <CardContent className="space-y-2 p-4">
+        <div className="text-sm font-semibold">Por filial <span className="text-xs font-normal text-muted-foreground">(período e filtros escolhidos)</span></div>
+        <div className="divide-y text-sm">
+          {por.map((u) => (
+            <div key={u.id} className="grid grid-cols-[1fr_auto] gap-x-3 py-2 sm:grid-cols-[1fr_repeat(3,auto)]">
+              <div className="font-medium">{u.nome}</div>
+              <div className="text-right font-semibold tabular-nums sm:order-4">{brl(u.saldo)}</div>
+              <div className="col-span-2 flex gap-4 text-xs text-muted-foreground sm:col-span-1 sm:contents">
+                <span className="text-green-700 sm:text-right">entrou {brl(u.e)}</span>
+                <span className="text-red-700 sm:text-right">saiu {brl(u.s)}</span>
+              </div>
+            </div>
+          ))}
+          <div className="grid grid-cols-[1fr_auto] gap-x-3 py-2 font-bold sm:grid-cols-[1fr_repeat(3,auto)]">
+            <div>{permitidas ? "Total das minhas unidades" : "Total da empresa"}</div>
+            <div className="text-right tabular-nums sm:order-4">{brl(tot.e - tot.s)}</div>
+            <div className="col-span-2 flex gap-4 text-xs sm:col-span-1 sm:contents"><span className="text-green-700 sm:text-right">entrou {brl(tot.e)}</span><span className="text-red-700 sm:text-right">saiu {brl(tot.s)}</span></div>
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 function FinanceiroEmpresa({ empresaId }: { empresaId: string }) {
   const qc = useQueryClient();
   const [periodo, setPeriodo] = useState<Periodo>("este_mes");
@@ -249,6 +294,9 @@ function FinanceiroEmpresa({ empresaId }: { empresaId: string }) {
   const [tipoFilter, setTipoFilter] = useState<"todos" | Tipo>("todos");
   const [catFilter, setCatFilter] = useState<string>("todas");
   const [dayFilter, setDayFilter] = useState<string | null>(null); // yyyy-MM-dd
+  const unidade = useUnidade();
+  const { unidades: unidadesPermitidas } = useAuth();
+  const filiais = useFiliaisAtivas(empresaId);
 
   const [openDialog, setOpenDialog] = useState(false);
   const [editing, setEditing] = useState<Lancamento | null>(null);
@@ -283,7 +331,7 @@ function FinanceiroEmpresa({ empresaId }: { empresaId: string }) {
     queryFn: async () => {
       const sb = supabase as any;
       const { data } = await sb.from("pagamentos")
-        .select("id, entregador_id, valor_total, adicional, adicional_motivo, data_pagamento, ofertas_ids")
+        .select("id, entregador_id, valor_total, adicional, adicional_motivo, data_pagamento, ofertas_ids, filial_id")
         .eq("empresa_id", empresaId)
         .gte("data_pagamento", startOfDay(range.from).toISOString())
         .lte("data_pagamento", endOfDay(range.to).toISOString());
@@ -301,7 +349,7 @@ function FinanceiroEmpresa({ empresaId }: { empresaId: string }) {
           id: `pg:${p.id}`, empresa_id: empresaId, tipo: "saida", categoria: CAT_PAGAMENTO_ENTREGADOR,
           descricao: `${nomes.get(p.entregador_id) ?? "Entregador"} · ${n} rota${n === 1 ? "" : "s"}${adic > 0 ? ` · inclui adicional de ${brl(adic)}${p.adicional_motivo ? ` (${p.adicional_motivo})` : ""}` : ""}`,
           valor: Number(p.valor_total || 0), data_lancamento: format(new Date(p.data_pagamento), "yyyy-MM-dd"),
-          comprovante_url: null, entregador_id: p.entregador_id, created_at: p.data_pagamento, auto: true,
+          comprovante_url: null, entregador_id: p.entregador_id, created_at: p.data_pagamento, auto: true, filial_id: p.filial_id ?? null,
         };
       });
     },
@@ -322,7 +370,7 @@ function FinanceiroEmpresa({ empresaId }: { empresaId: string }) {
       return pg.map((p): Linha => ({
         id: `eq:${p.id}`, empresa_id: empresaId, tipo: "saida", categoria: CAT_FUNCIONARIOS,
         descricao: `${nomes.get(p.membro_id) ?? "Funcionário"} · ${tipo[p.tipo] ?? p.tipo}${p.referencia ? ` · ${p.referencia}` : ""}${p.quantidade ? ` · ${p.quantidade} entregas` : ""}${p.observacao ? ` · ${p.observacao}` : ""}`,
-        valor: Number(p.valor || 0), data_lancamento: String(p.data_pagamento).slice(0, 10), comprovante_url: null, entregador_id: null, created_at: p.created_at, auto: true,
+        valor: Number(p.valor || 0), data_lancamento: String(p.data_pagamento).slice(0, 10), comprovante_url: null, entregador_id: null, created_at: p.created_at, auto: true, filial_id: p.filial_id ?? null,
       }));
     },
   });
@@ -332,7 +380,7 @@ function FinanceiroEmpresa({ empresaId }: { empresaId: string }) {
     queryKey: ["financeiro-recebimentos", empresaId, range.from.toISOString(), range.to.toISOString()],
     queryFn: async () => {
       const { data } = await (supabase as any).from("operacoes")
-        .select("id, data_operacao, origem, total_pacotes_sistema, valor_ml_por_pacote, recebido_em")
+        .select("id, data_operacao, origem, total_pacotes_sistema, valor_ml_por_pacote, recebido_em, filial_id")
         .eq("empresa_id", empresaId)
         .gte("recebido_em", startOfDay(range.from).toISOString())
         .lte("recebido_em", endOfDay(range.to).toISOString());
@@ -340,20 +388,23 @@ function FinanceiroEmpresa({ empresaId }: { empresaId: string }) {
         id: `rc:${o.id}`, empresa_id: empresaId, tipo: "entrada", categoria: CAT_RECEBIMENTO,
         descricao: `${o.origem ?? "Origem"} · operação de ${format(new Date(o.data_operacao + "T00:00"), "dd/MM")} · ${o.total_pacotes_sistema} pacotes × ${brl(Number(o.valor_ml_por_pacote || 0))}`,
         valor: Number(o.total_pacotes_sistema || 0) * Number(o.valor_ml_por_pacote || 0), data_lancamento: format(new Date(o.recebido_em), "yyyy-MM-dd"),
-        comprovante_url: null, entregador_id: null, created_at: o.recebido_em, auto: true,
+        comprovante_url: null, entregador_id: null, created_at: o.recebido_em, auto: true, filial_id: o.filial_id ?? null,
       }));
     },
   });
 
   // Tudo junto: lançamentos manuais + automáticos (respeitando os filtros de tipo e categoria)
-  const linhasAll = useMemo<Linha[]>(() => {
+  const linhasTodas = useMemo<Linha[]>(() => {
     const auto = [...pagamentosLinhas, ...equipeLinhas, ...recebimentosLinhas].filter((l) =>
       (tipoFilter === "todos" || l.tipo === tipoFilter) && (catFilter === "todas" || l.categoria === catFilter));
     return [...lancamentos, ...auto].sort((a, b) =>
       b.data_lancamento.localeCompare(a.data_lancamento) || String(b.created_at).localeCompare(String(a.created_at)));
   }, [lancamentos, pagamentosLinhas, equipeLinhas, recebimentosLinhas, tipoFilter, catFilter]);
+  // o que aparece na tela segue a unidade escolhida; o quadro "Por filial" usa tudo
+  const linhasUnidade = useMemo(() => linhasTodas.filter((l) => naUnidade(unidade, l.filial_id)), [linhasTodas, unidade]);
 
   // Lançamentos filtrados pelo dia (se selecionado no gráfico)
+  const linhasAll = linhasUnidade;
   const lancamentosFiltrados = useMemo(
     () => dayFilter ? linhasAll.filter(l => l.data_lancamento === dayFilter) : linhasAll,
     [linhasAll, dayFilter],
@@ -510,11 +561,15 @@ function FinanceiroEmpresa({ empresaId }: { empresaId: string }) {
         }
       />
 
-      <FinanceiroStats empresaId={empresaId} />
+      <SeletorUnidade />
 
-      <ReceberDaOrigem empresaId={empresaId} range={range} />
+      <FinanceiroStats empresaId={empresaId} unidade={unidade} />
 
-      <RecorrenciasCard empresaId={empresaId} />
+      <ReceberDaOrigem empresaId={empresaId} range={range} unidade={unidade} />
+
+      <PorFilial linhas={linhasTodas} filiais={filiais} permitidas={unidadesPermitidas} />
+
+      <RecorrenciasCard empresaId={empresaId} unidade={unidade} filiais={filiais} />
 
 
 
@@ -737,6 +792,7 @@ function FinanceiroEmpresa({ empresaId }: { empresaId: string }) {
         onOpenChange={setOpenDialog}
         empresaId={empresaId}
         editing={editing}
+        filiais={filiais}
         onSaved={() => { qc.invalidateQueries({ queryKey: ["financeiro", empresaId] }); qc.invalidateQueries({ queryKey: ["financeiro-recorrencias", empresaId] }); }}
       />
 
@@ -834,14 +890,22 @@ function parseBRLInput(s: string): number {
 }
 
 function LancamentoDialog({
-  open, onOpenChange, empresaId, editing, onSaved,
+  open, onOpenChange, empresaId, editing, onSaved, filiais,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   empresaId: string;
   editing: Lancamento | null;
   onSaved: () => void;
+  filiais: { id: string; nome: string }[];
 }) {
+  const { unidades } = useAuth();
+  const unidadeFoco = useUnidade();
+  const opcoesUnidade = [
+    ...(!unidades || unidades.includes("matriz") ? [{ id: "matriz", nome: "Matriz" }] : []),
+    ...filiais.filter((f) => !unidades || unidades.includes(f.id)),
+  ];
+  const [unidadeLanc, setUnidadeLanc] = useState("matriz");
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [entSearch, setEntSearch] = useState("");
@@ -913,6 +977,7 @@ function LancamentoDialog({
         data_lancamento: new Date(), entregador_id: null,
       });
     }
+    setUnidadeLanc(editing ? (editing.filial_id ?? "matriz") : (opcoesUnidade.some((o) => o.id === unidadeFoco) ? unidadeFoco : opcoesUnidade[0]?.id ?? "matriz"));
     setFile(null);
     setEntSearch("");
     setRepetir(false);
@@ -946,6 +1011,7 @@ function LancamentoDialog({
         data_lancamento: format(values.data_lancamento, "yyyy-MM-dd"),
         comprovante_url,
         entregador_id: values.categoria === CAT_PAGAMENTO_ENTREGADOR ? (values.entregador_id ?? null) : null,
+        filial_id: unidadeLanc === "matriz" ? null : unidadeLanc,
       };
 
       if (editing) {
@@ -964,7 +1030,7 @@ function LancamentoDialog({
           const proximo = new Date(values.data_lancamento.getFullYear(), values.data_lancamento.getMonth() + 1, 1);
           const { error: e2 } = await (supabase as any).from("recorrencias").insert({
             empresa_id: empresaId, alvo: "lancamento", tipo: values.tipo, categoria: values.categoria,
-            descricao: values.descricao || null, valor: values.valor, dia, inicio: format(proximo, "yyyy-MM-dd"),
+            descricao: values.descricao || null, valor: values.valor, dia, inicio: format(proximo, "yyyy-MM-dd"), filial_id: unidadeLanc === "matriz" ? null : unidadeLanc,
           });
           if (e2) throw e2;
           toast.success(`Lançamento criado. Vai se repetir todo mês, no dia ${dia}.`);
@@ -1017,6 +1083,16 @@ function LancamentoDialog({
               <ArrowDownCircle className="h-5 w-5" /> Saída
             </button>
           </div>
+
+          {filiais.length > 0 && opcoesUnidade.length > 0 && (
+            <div>
+              <Label htmlFor="lanc-unidade">Unidade</Label>
+              <select id="lanc-unidade" className="h-10 w-full rounded-md border bg-background px-2 text-sm" value={unidadeLanc} onChange={(e) => setUnidadeLanc(e.target.value)}>
+                {opcoesUnidade.map((o) => <option key={o.id} value={o.id}>{o.nome}</option>)}
+              </select>
+              <p className="mt-1 text-xs text-muted-foreground">Em qual conta este lançamento entra.</p>
+            </div>
+          )}
 
           <div>
             <Label>Categoria</Label>

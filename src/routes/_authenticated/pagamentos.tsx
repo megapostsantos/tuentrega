@@ -1,3 +1,6 @@
+import { naUnidade, useUnidade } from "@/lib/unidade";
+import { SeletorUnidade } from "@/components/SeletorUnidade";
+import { useFiliaisAtivas } from "@/components/UnidadesMembro";
 import { AntecipacoesEmpresa } from "@/components/pagamentos/AntecipacoesEmpresa";
 import { AntecipacaoEntregador } from "@/components/pagamentos/AntecipacaoEntregador";
 import { createFileRoute } from "@tanstack/react-router";
@@ -43,6 +46,7 @@ function PagamentosPage() {
             : "Acompanhe seus recebimentos por rota"
         }
       />
+      <SeletorUnidade />
       {role === "empresa" && user && <AntecipacoesEmpresa empresaId={user.id} />}
       {role === "empresa" && <EmpresaFinanceiro />}
       {role === "entregador" && user && <AntecipacaoEntregador userId={user.id} />}
@@ -61,7 +65,7 @@ type Oferta = {
   titulo: string; valor: number; valor_por_pacote: number | null;
   quantidade_pacotes: number | null; data_trabalho: string | null;
   status: string; payment_status: string; payment_date: string | null;
-  payment_notes: string | null; exige_nota_fiscal: boolean;
+  payment_notes: string | null; exige_nota_fiscal: boolean; filial_id?: string | null;
 };
 type EntregadorInfo = {
   nome: string; pix_tipo: string | null; pix_chave: string | null;
@@ -94,11 +98,11 @@ function EmpresaFinanceiro() {
   const [statusFilter, setStatusFilter] = useState<"todos" | "pending" | "paid">("todos");
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
-  const [ofertas, setOfertas] = useState<Oferta[]>([]);
+  const [todasOfertas, setOfertas] = useState<Oferta[]>([]);
+  const [opsRaw, setOpsRaw] = useState<{ total_pacotes_sistema: number; filial_id: string | null }[]>([]);
   const [pessoas, setPessoas] = useState<Record<string, EntregadorInfo>>({});
   const [nfUrlByOferta, setNfUrlByOferta] = useState<Record<string, { numero: string | null; url: string | null }>>({});
   const [mlValor, setMlValor] = useState(2.6);
-  const [pacotesMl, setPacotesMl] = useState(0);
   const [empresaName, setEmpresaName] = useState("");
 
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -107,7 +111,12 @@ function EmpresaFinanceiro() {
   const pendingRef = useRef<HTMLDivElement>(null);
   const paidRef = useRef<HTMLDivElement>(null);
 
+  const unidade = useUnidade();
+  const { user: usuarioAtual } = useAuth();
+  const filiais = useFiliaisAtivas(usuarioAtual?.id);
   const range = useMemo(() => rangeOf(period, custom), [period, custom]);
+  const ofertas = useMemo(() => todasOfertas.filter((o) => naUnidade(unidade, o.filial_id)), [todasOfertas, unidade]);
+  const pacotesMl = useMemo(() => opsRaw.filter((o) => naUnidade(unidade, o.filial_id)).reduce((s, o) => s + Number(o.total_pacotes_sistema || 0), 0), [opsRaw, unidade]);
 
   async function load() {
     setLoading(true);
@@ -118,13 +127,13 @@ function EmpresaFinanceiro() {
     const [emp, ofs, ops] = await Promise.all([
       sb.from("empresas").select("nome_fantasia, razao_social, tms_valor_padrao_pacote")
         .eq("id", user.id).maybeSingle(),
-      sb.from("ofertas").select("id, empresa_id, entregador_id, titulo, valor, valor_por_pacote, quantidade_pacotes, data_trabalho, status, payment_status, payment_date, payment_notes, exige_nota_fiscal")
+      sb.from("ofertas").select("id, empresa_id, entregador_id, titulo, valor, valor_por_pacote, quantidade_pacotes, data_trabalho, status, payment_status, payment_date, payment_notes, exige_nota_fiscal, filial_id")
         .eq("empresa_id", user.id)
         .in("status", ["completed", "closed"])
         .gte("data_trabalho", range.from.slice(0,10))
         .lte("data_trabalho", range.to.slice(0,10))
         .order("data_trabalho", { ascending: false }),
-      sb.from("operacoes").select("total_pacotes_sistema, valor_ml_por_pacote, data_operacao")
+      sb.from("operacoes").select("total_pacotes_sistema, valor_ml_por_pacote, data_operacao, filial_id")
         .eq("empresa_id", user.id)
         .gte("data_operacao", range.from.slice(0,10))
         .lte("data_operacao", range.to.slice(0,10)),
@@ -134,12 +143,9 @@ function EmpresaFinanceiro() {
     const list = (ofs.data ?? []) as Oferta[];
     setOfertas(list);
 
-    let totPac = 0; let mlV = Number(emp.data?.tms_valor_padrao_pacote ?? 2.6);
-    (ops.data ?? []).forEach((o: any) => {
-      totPac += Number(o.total_pacotes_sistema || 0);
-      if (o.valor_ml_por_pacote) mlV = Number(o.valor_ml_por_pacote);
-    });
-    setPacotesMl(totPac); setMlValor(mlV);
+    let mlV = Number(emp.data?.tms_valor_padrao_pacote ?? 2.6);
+    (ops.data ?? []).forEach((o: any) => { if (o.valor_ml_por_pacote) mlV = Number(o.valor_ml_por_pacote); });
+    setOpsRaw((ops.data ?? []) as any); setMlValor(mlV);
 
     const ids = Array.from(new Set(list.map(o => o.entregador_id).filter(Boolean))) as string[];
     if (ids.length) {
@@ -194,7 +200,10 @@ function EmpresaFinanceiro() {
     for (const o of ofertas) {
       if (!o.entregador_id) continue;
       const info = pessoas[o.entregador_id];
-      const g: GrupoEmpresa = m.get(o.entregador_id) ?? {
+      // o mesmo parceiro que fez rotas de unidades diferentes aparece em linhas separadas (cada unidade paga a sua)
+      const chave = `${o.entregador_id}|${o.filial_id ?? "matriz"}`;
+      const g: GrupoEmpresa = m.get(chave) ?? {
+        chave, filial_id: o.filial_id ?? null,
         entregador_id: o.entregador_id,
         nome: info?.nome ?? "Entregador",
         pix_tipo: info?.pix_tipo ?? null, pix_chave: info?.pix_chave ?? null,
@@ -205,7 +214,7 @@ function EmpresaFinanceiro() {
       g.ofertas.push(o);
       if (o.payment_status === "paid") g.total_pago += Number(o.valor || 0);
       else { g.total_pendente += Number(o.valor || 0); if (o.exige_nota_fiscal) g.has_nf_pending = true; }
-      m.set(o.entregador_id, g);
+      m.set(chave, g);
     }
     let arr = Array.from(m.values());
     if (search.trim()) arr = arr.filter(g => g.nome.toLowerCase().includes(search.toLowerCase()));
@@ -312,13 +321,13 @@ function EmpresaFinanceiro() {
       ) : (
         <div className="space-y-3" ref={pendingRef}>
           {grupos.map(g => {
-            const isOpen = expanded.has(g.entregador_id);
+            const isOpen = expanded.has(g.chave);
             return (
-              <Card key={g.entregador_id} className="overflow-hidden">
+              <Card key={g.chave} className="overflow-hidden">
                 <CardContent className="p-4 space-y-3">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="font-semibold truncate">{g.nome}</p>
+                      <p className="font-semibold truncate">{g.nome}{filiais.length > 0 && <span className="ml-2 align-middle"><Badge variant="secondary" className="text-[10px]">{g.filial_id ? filiais.find((f) => f.id === g.filial_id)?.nome ?? "Filial" : "Matriz"}</Badge></span>}</p>
                       <p className="text-xs text-muted-foreground truncate">
                         PIX: {g.pix_chave || "—"} {g.banco ? `· ${g.banco}` : ""}
                       </p>
@@ -370,7 +379,7 @@ function EmpresaFinanceiro() {
                       </Button>
                     )}
                     <Button size="sm" variant="ghost" className="ml-auto"
-                      onClick={() => toggleExpanded(g.entregador_id)}>
+                      onClick={() => toggleExpanded(g.chave)}>
                       {isOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
                     </Button>
                   </div>
@@ -432,6 +441,7 @@ function EmpresaFinanceiro() {
 }
 
 type GrupoEmpresa = {
+  chave: string; filial_id: string | null;
   entregador_id: string; nome: string;
   pix_tipo: string | null; pix_chave: string | null;
   whatsapp: string | null; banco: string | null; cpf: string | null;
@@ -523,7 +533,7 @@ function MarkPaidDialog({ grupo, empresaName, onClose, onDone }: {
     if (error) { setSaving(false); return toast.error(error.message); }
 
     await sb.from("pagamentos").insert({
-      empresa_id: user.id, entregador_id: grupo.entregador_id, ofertas_ids: ids,
+      empresa_id: user.id, entregador_id: grupo.entregador_id, ofertas_ids: ids, filial_id: grupo.filial_id,
       valor_total: total, data_pagamento: ts, observacao: obs || null, created_by: user.id,
       adicional: adic, adicional_motivo: adic > 0 ? adicionalMotivo.trim() : null,
       nf_numero: nfNumero.trim() || null, nf_url: nfUrl,

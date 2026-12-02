@@ -35,7 +35,8 @@ export function EmpresaPainel({ userId }: { userId?: string }) {
   const [todasOfertas, setOfertas] = useState<Oferta[]>([]);
   const ofertas = useMemo(() => todasOfertas.filter((o) => naUnidade(unidade, (o as any).filial_id)), [todasOfertas, unidade]);
   const [pks, setPks] = useState<Pk[]>([]);
-  const [aPagar, setAPagar] = useState(0);
+  const [pagarRaw, setPagarRaw] = useState<{ valor: number; filial_id: string | null }[]>([]);
+  const aPagar = useMemo(() => pagarRaw.filter((r) => naUnidade(unidade, r.filial_id)).reduce((s, r) => s + Number(r.valor || 0), 0), [pagarRaw, unidade]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -53,12 +54,12 @@ export function EmpresaPainel({ userId }: { userId?: string }) {
       const ids = lista.map((o) => o.id);
       const [{ data: p }, { data: pagar }] = await Promise.all([
         ids.length ? sb.from("entregas_pacotes").select("oferta_id, status").in("oferta_id", ids) : Promise.resolve({ data: [] }),
-        sb.from("ofertas").select("valor").eq("empresa_id", userId).eq("status", "completed").or("payment_status.is.null,payment_status.eq.pending"),
+        sb.from("ofertas").select("valor, filial_id").eq("empresa_id", userId).eq("status", "completed").or("payment_status.is.null,payment_status.eq.pending"),
       ]);
       if (!vivo) return;
       setOfertas(lista);
       setPks((p as Pk[]) ?? []);
-      setAPagar(((pagar as any[]) ?? []).reduce((s, r) => s + Number(r.valor || 0), 0));
+      setPagarRaw(((pagar as any[]) ?? []) as { valor: number; filial_id: string | null }[]);
       setLoading(false);
     }
     load();

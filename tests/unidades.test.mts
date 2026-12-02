@@ -72,7 +72,7 @@ r = await run(cB, { table: "filiais", op: "select", columns: "id", filters: [] }
 ok("funcionário de Guarujá enxerga a filial dele", r.data.length === 1, r.data);
 
 const cs = await contextoDaSessao({ id: "S", role: "operador" });
-ok("supervisor limitado a uma unidade fica sem financeiro por enquanto (etapa 2)", cs.operador === true && cs.unidades?.[0] === F1, cs);
+ok("supervisor limitado a uma unidade tem financeiro, só dessa unidade", cs.operador === false && cs.unidades?.[0] === F1, cs);
 const ct = await contextoDaSessao({ id: "T", role: "operador" });
 ok("supervisor com todas as unidades segue com financeiro e vê tudo", ct.operador === false && ct.unidades === null, ct);
 const ca = await contextoDaSessao({ id: "A", role: "operador" });

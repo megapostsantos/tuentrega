@@ -20,15 +20,15 @@ export async function gerarRecorrencias(empresaId?: string): Promise<number> {
   const p = empresaId ? [empresaId] : [];
   let n = 0;
   const a = await rawQuery(
-    `insert into "financeiro_lancamentos" ("empresa_id","tipo","categoria","descricao","valor","data_lancamento","recorrencia_id","mes_ref")
-     select x."empresa_id", x."tipo", coalesce(x."categoria",'Outros'), x."descricao", x."valor", x.data_lanc, x."id", to_char(x.data_lanc,'YYYY-MM')
+    `insert into "financeiro_lancamentos" ("empresa_id","tipo","categoria","descricao","valor","data_lancamento","recorrencia_id","mes_ref","filial_id")
+     select x."empresa_id", x."tipo", coalesce(x."categoria",'Outros'), x."descricao", x."valor", x.data_lanc, x."id", to_char(x.data_lanc,'YYYY-MM'), x."filial_id"
        from (${MESES("lancamento")}) x where true ${f}
      on conflict ("recorrencia_id","mes_ref") where "recorrencia_id" is not null do nothing
      returning "id"`, p);
   n += a.length;
   const b = await rawQuery(
-    `insert into "pagamentos_equipe" ("empresa_id","membro_id","tipo","referencia","valor","data_pagamento","observacao","recorrencia_id","mes_ref")
-     select x."empresa_id", x."membro_id", 'salario', to_char(x.data_lanc,'YYYY-MM'), x."valor", x.data_lanc, 'Lançado automaticamente (recorrente)', x."id", to_char(x.data_lanc,'YYYY-MM')
+    `insert into "pagamentos_equipe" ("empresa_id","membro_id","tipo","referencia","valor","data_pagamento","observacao","recorrencia_id","mes_ref","filial_id")
+     select x."empresa_id", x."membro_id", 'salario', to_char(x.data_lanc,'YYYY-MM'), x."valor", x.data_lanc, 'Lançado automaticamente (recorrente)', x."id", to_char(x.data_lanc,'YYYY-MM'), x."filial_id"
        from (${MESES("salario")}) x
       where x."membro_id" is not null ${f}
         and exists (select 1 from "equipe_empresa" e where e."user_id" = x."membro_id" and e."empresa_id" = x."empresa_id" and e."ativo")
@@ -37,9 +37,9 @@ export async function gerarRecorrencias(empresaId?: string): Promise<number> {
   n += b.length;
   // por entregas: paga no dia escolhido as entregas feitas no MÊS ANTERIOR (só se houve entregas)
   const c = await rawQuery(
-    `insert into "pagamentos_equipe" ("empresa_id","membro_id","tipo","referencia","quantidade","valor","data_pagamento","observacao","recorrencia_id","mes_ref")
+    `insert into "pagamentos_equipe" ("empresa_id","membro_id","tipo","referencia","quantidade","valor","data_pagamento","observacao","recorrencia_id","mes_ref","filial_id")
      select x."empresa_id", x."membro_id", 'entregas', to_char(x.data_lanc - interval '1 month','YYYY-MM'), q.n, round(q.n * e."valor_por_entrega", 2), x.data_lanc,
-            'Lançado automaticamente: entregas do mês anterior', x."id", to_char(x.data_lanc,'YYYY-MM')
+            'Lançado automaticamente: entregas do mês anterior', x."id", to_char(x.data_lanc,'YYYY-MM'), x."filial_id"
        from (${MESES("entregas")}) x
        join "equipe_empresa" e on e."user_id" = x."membro_id" and e."empresa_id" = x."empresa_id" and e."ativo" and e."valor_por_entrega" > 0
        cross join lateral (

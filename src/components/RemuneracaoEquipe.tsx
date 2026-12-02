@@ -8,7 +8,22 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
-export type MembroPag = { user_id: string; nome: string | null; salario_fixo?: number | string | null; valor_por_entrega?: number | string | null };
+export type FilialPag = { id: string; nome: string };
+export type MembroPag = { user_id: string; nome: string | null; salario_fixo?: number | string | null; valor_por_entrega?: number | string | null; todas_unidades?: boolean | null; unidades?: string[] | null };
+
+/** Unidades em que o funcionário trabalha (para escolher em qual conta o pagamento entra). */
+export function unidadesDoMembro(m: MembroPag | null, filiais: FilialPag[]): FilialPag[] {
+  const todas = !m || m.todas_unidades !== false;
+  return [{ id: "matriz", nome: "Matriz" }, ...filiais].filter((u) => todas || (m!.unidades ?? []).includes(u.id));
+}
+function SelectUnidade({ id, value, onChange, opcoes }: { id: string; value: string; onChange: (v: string) => void; opcoes: FilialPag[] }) {
+  if (opcoes.length <= 1) return null;
+  return (
+    <div className="space-y-1"><Label htmlFor={id}>Unidade (em qual conta entra)</Label>
+      <select id={id} className="h-10 w-full rounded-md border bg-background px-2 text-sm" value={value} onChange={(e) => onChange(e.target.value)}>{opcoes.map((o) => <option key={o.id} value={o.id}>{o.nome}</option>)}</select>
+    </div>
+  );
+}
 const num = (v: unknown) => Number(String(v ?? "").replace(",", ".")) || 0;
 export const descricaoRemuneracao = (m: MembroPag) => {
   const f = num(m.salario_fixo), e = num(m.valor_por_entrega);
@@ -17,7 +32,9 @@ export const descricaoRemuneracao = (m: MembroPag) => {
 };
 
 /** Define quanto o funcionário ganha: salário fixo, valor por entrega, ou os dois. */
-export function RemuneracaoDialog({ membro, onClose, onSaved }: { membro: MembroPag | null; onClose: () => void; onSaved: () => void }) {
+export function RemuneracaoDialog({ membro, onClose, onSaved, filiais = [] }: { membro: MembroPag | null; onClose: () => void; onSaved: () => void; filiais?: FilialPag[] }) {
+  const opcoesUni = unidadesDoMembro(membro, filiais);
+  const [uniRegra, setUniRegra] = useState("matriz");
   const [fixo, setFixo] = useState(""); const [entrega, setEntrega] = useState(""); const [saving, setSaving] = useState(false);
   const [salAuto, setSalAuto] = useState(false); const [salDia, setSalDia] = useState("5");
   const [entAuto, setEntAuto] = useState(false); const [entDia, setEntDia] = useState("5");
@@ -29,6 +46,7 @@ export function RemuneracaoDialog({ membro, onClose, onSaved }: { membro: Membro
     (supabase as any).from("recorrencias").select("*").eq("membro_id", membro.user_id).then(({ data }: any) => {
       const r = { salario: (data ?? []).find((x: any) => x.alvo === "salario"), entregas: (data ?? []).find((x: any) => x.alvo === "entregas") };
       setRegras(r);
+      setUniRegra((r.salario ?? r.entregas)?.filial_id ?? unidadesDoMembro(membro, filiais)[0]?.id ?? "matriz");
       if (r.salario) { setSalAuto(!!r.salario.ativa); setSalDia(String(r.salario.dia)); }
       if (r.entregas) { setEntAuto(!!r.entregas.ativa); setEntDia(String(r.entregas.dia)); }
     });
@@ -42,9 +60,10 @@ export function RemuneracaoDialog({ membro, onClose, onSaved }: { membro: Membro
     // regras automáticas: criam, atualizam ou pausam
     const dia = (v: string) => Math.min(28, Math.max(1, Math.round(num(v)) || 5));
     const regra = async (alvo: "salario" | "entregas", ligada: boolean, d: string, valor: number, existente: any) => {
-      if (existente) return sb.from("recorrencias").update({ ativa: ligada, dia: dia(d), valor }).eq("id", existente.id);
+      const filial = uniRegra === "matriz" ? null : uniRegra;
+      if (existente) return sb.from("recorrencias").update({ ativa: ligada, dia: dia(d), valor, filial_id: filial }).eq("id", existente.id);
       if (!ligada) return { error: null };
-      return sb.from("recorrencias").insert({ alvo, tipo: "saida", categoria: "Pagamento a funcionários", descricao: `${alvo === "salario" ? "Salário" : "Por entregas"} — ${membro.nome}`, valor, dia: dia(d), membro_id: membro.user_id, inicio: new Date().toLocaleDateString("en-CA") });
+      return sb.from("recorrencias").insert({ alvo, tipo: "saida", categoria: "Pagamento a funcionários", descricao: `${alvo === "salario" ? "Salário" : "Por entregas"} — ${membro.nome}`, valor, dia: dia(d), membro_id: membro.user_id, filial_id: filial, inicio: new Date().toLocaleDateString("en-CA") });
     };
     const r1 = await regra("salario", salAuto && num(fixo) > 0, salDia, num(fixo), regras.salario);
     const r2 = await regra("entregas", entAuto && num(entrega) > 0, entDia, 0, regras.entregas);
@@ -62,6 +81,7 @@ export function RemuneracaoDialog({ membro, onClose, onSaved }: { membro: Membro
           <div className="space-y-1"><Label htmlFor="rm-fixo">Salário fixo por mês (R$)</Label><Input id="rm-fixo" inputMode="decimal" value={fixo} onChange={(e) => setFixo(e.target.value)} placeholder="Ex: 2000,00" /></div>
           <div className="space-y-1"><Label htmlFor="rm-ent">Valor por entrega (R$)</Label><Input id="rm-ent" inputMode="decimal" value={entrega} onChange={(e) => setEntrega(e.target.value)} placeholder="Ex: 0,50" /></div>
           <div className="space-y-2 rounded-lg border p-3 text-sm">
+            <SelectUnidade id="rm-uni" value={uniRegra} onChange={setUniRegra} opcoes={opcoesUni} />
             <label className="flex items-center gap-2"><input type="checkbox" checked={salAuto} onChange={(e) => setSalAuto(e.target.checked)} disabled={!(num(fixo) > 0)} />Lançar o salário sozinho todo mês</label>
             {salAuto && <div className="flex items-center gap-2 pl-6 text-xs">no dia <Input aria-label="Dia do salário" className="h-8 w-16" inputMode="numeric" value={salDia} onChange={(e) => setSalDia(e.target.value)} /> do mês (1 a 28)</div>}
             <label className="flex items-center gap-2"><input type="checkbox" checked={entAuto} onChange={(e) => setEntAuto(e.target.checked)} disabled={!(num(entrega) > 0)} />Pagar as entregas sozinho todo mês</label>
@@ -79,11 +99,13 @@ const TIPOS = [{ v: "salario", l: "Salário" }, { v: "entregas", l: "Por entrega
 export const rotuloTipoPagamento = (t: string) => TIPOS.find((x) => x.v === t)?.l ?? t;
 
 /** Registra um pagamento ao funcionário. Entra sozinho nas saídas do Financeiro. */
-export function PagamentoFuncionarioDialog({ membro, empresaId, onClose, onSaved }: { membro: MembroPag | null; empresaId: string; onClose: () => void; onSaved: () => void }) {
+export function PagamentoFuncionarioDialog({ membro, empresaId, onClose, onSaved, filiais = [] }: { membro: MembroPag | null; empresaId: string; onClose: () => void; onSaved: () => void; filiais?: FilialPag[] }) {
+  const opcoesUni = unidadesDoMembro(membro, filiais);
+  const [uniPag, setUniPag] = useState("matriz");
   const [tipo, setTipo] = useState("salario"); const [valor, setValor] = useState(""); const [qtd, setQtd] = useState("");
   const [ref, setRef] = useState(new Date().toISOString().slice(0, 7));
   const [ent, setEnt] = useState<null | { entregues: number; ja_pagas: number; a_pagar: number; valor_por_entrega: number }>(null); const [data, setData] = useState(new Date().toLocaleDateString("en-CA")); const [obs, setObs] = useState(""); const [saving, setSaving] = useState(false);
-  useEffect(() => { if (membro) { setTipo(num(membro.salario_fixo) ? "salario" : num(membro.valor_por_entrega) ? "entregas" : "salario"); setQtd(""); setObs(""); setValor(num(membro.salario_fixo) ? String(membro.salario_fixo).replace(".", ",") : ""); } }, [membro]);
+  useEffect(() => { if (membro) { setUniPag(unidadesDoMembro(membro, filiais)[0]?.id ?? "matriz"); setTipo(num(membro.salario_fixo) ? "salario" : num(membro.valor_por_entrega) ? "entregas" : "salario"); setQtd(""); setObs(""); setValor(num(membro.salario_fixo) ? String(membro.salario_fixo).replace(".", ",") : ""); } }, [membro]);
   useEffect(() => {
     setEnt(null);
     if (!membro || tipo !== "entregas") return;
@@ -96,7 +118,7 @@ export function PagamentoFuncionarioDialog({ membro, empresaId, onClose, onSaved
     if (!membro) return;
     if (!(num(valor) > 0)) return toast.error("Informe o valor pago.");
     setSaving(true);
-    const { error } = await (supabase as any).from("pagamentos_equipe").insert({ empresa_id: empresaId, membro_id: membro.user_id, tipo, referencia: ref || null, quantidade: tipo === "entregas" && num(qtd) ? Math.round(num(qtd)) : null, valor: num(valor), data_pagamento: data, observacao: obs.trim() || null });
+    const { error } = await (supabase as any).from("pagamentos_equipe").insert({ empresa_id: empresaId, membro_id: membro.user_id, filial_id: uniPag === "matriz" ? null : uniPag, tipo, referencia: ref || null, quantidade: tipo === "entregas" && num(qtd) ? Math.round(num(qtd)) : null, valor: num(valor), data_pagamento: data, observacao: obs.trim() || null });
     setSaving(false);
     if (error) return toast.error(error.message);
     toast.success(`Pagamento de ${fmtBRL(num(valor))} registrado. Já entrou nas saídas.`); onSaved(); onClose();
@@ -106,6 +128,7 @@ export function PagamentoFuncionarioDialog({ membro, empresaId, onClose, onSaved
       <DialogContent className="max-h-[90vh] max-w-sm overflow-y-auto">
         <DialogHeader><DialogTitle>Pagar {membro?.nome}</DialogTitle><DialogDescription>{membro ? descricaoRemuneracao(membro) : ""}</DialogDescription></DialogHeader>
         <div className="space-y-3">
+          <SelectUnidade id="pf-uni" value={uniPag} onChange={setUniPag} opcoes={opcoesUni} />
           <div className="flex flex-wrap gap-2">{TIPOS.map((t) => <button key={t.v} type="button" onClick={() => mudarTipo(t.v)} className={`rounded-full border px-3 py-1.5 text-xs ${tipo === t.v ? "border-primary bg-primary text-primary-foreground" : "border-border"}`}>{t.l}</button>)}</div>
           {tipo === "entregas" && (
             <div className="space-y-2">
