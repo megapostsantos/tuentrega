@@ -73,18 +73,21 @@ function forbidden(msg = "Sem permissão"): never {
 // Cada filial funciona como uma empresa apartada: quem não tem a habilitação não vê, não altera nem cria nada nela.
 const UNIDADE_DIRETA = new Set(["operacoes", "rotas_operacao", "ofertas", "alocacoes", "financeiro_lancamentos", "pagamentos", "pagamentos_equipe", "recorrencias", "sugestoes_valor"]);
 // tabelas financeiras da EMPRESA (não de uma unidade): supervisor limitado a algumas unidades não acessa
-const SO_DONO_OU_TODAS = new Set(["extratos_mensais", "antecipacoes", "config_pagamento", "dispatcher_commissions", "dispatcher_team", "dispatcher_alocacoes", "ofertas_privadas_config"]);
-const UNIDADE_VIA_OFERTA = new Set(["entregas_pacotes", "candidaturas", "ofertas_recusas", "entregas_ocorrencias"]);
+const SO_DONO_OU_TODAS = new Set(["extratos_mensais", "antecipacoes", "config_pagamento", "dispatcher_team"]);
+const UNIDADE_VIA_OFERTA = new Set(["entregas_pacotes", "candidaturas", "ofertas_recusas", "entregas_ocorrencias", "ofertas_privadas_config", "fechamentos_gestor", "dispatcher_commissions"]);
+const UNIDADE_VIA_OPERACAO = new Set(["dispatcher_alocacoes"]);
 
 /** Condição SQL que limita a linha às unidades habilitadas da pessoa (null = sem limite). */
 function unidadeSql(table: string, alias: string, scope: Scope | null): string | null {
   if (!scope?.unidades || scope.role !== "empresa") return null;
   const direta = UNIDADE_DIRETA.has(table), viaOferta = UNIDADE_VIA_OFERTA.has(table);
   if (table === "recorrencias_puladas") return `exists (select 1 from "recorrencias" _ur where _ur."id" = "${alias}"."recorrencia_id" and coalesce(_ur."filial_id"::text, 'matriz') = any(${scope.P(scope.unidades)}::text[]))`;
-  if (!direta && !viaOferta && table !== "filiais") return null; // só cria o parâmetro quando a tabela é mesmo limitada
+  const viaOp = UNIDADE_VIA_OPERACAO.has(table);
+  if (!direta && !viaOferta && !viaOp && table !== "filiais") return null; // só cria o parâmetro quando a tabela é mesmo limitada
   const u = `${scope.P(scope.unidades)}::text[]`;
   if (direta) return `coalesce("${alias}"."filial_id"::text, 'matriz') = any(${u})`;
   if (table === "filiais") return `"${alias}"."id"::text = any(${u})`;
+  if (viaOp) return `exists (select 1 from "operacoes" _up where _up."id"::text = "${alias}"."operacao_id"::text and coalesce(_up."filial_id"::text, 'matriz') = any(${u}))`;
   return `exists (select 1 from "ofertas" _uo where _uo."id"::text = "${alias}"."oferta_id"::text and coalesce(_uo."filial_id"::text, 'matriz') = any(${u}))`;
 }
 

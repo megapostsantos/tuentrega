@@ -261,10 +261,28 @@ function PorFilial({ linhas, filiais, permitidas }: { linhas: Linha[]; filiais: 
   }).filter((u) => unidades.length <= 1 || u.e !== 0 || u.s !== 0 || u.id === "matriz");
   const tot = por.reduce((a, u) => ({ e: a.e + u.e, s: a.s + u.s }), { e: 0, s: 0 });
   if (filiais.length === 0) return null;
+  function baixar() {
+    const rows: (string | number)[][] = [];
+    for (const u of por) {
+      rows.push([u.nome, "TOTAL", u.e, u.s, u.e - u.s]);
+      const cats = new Map<string, { e: number; s: number }>();
+      for (const l of linhas.filter((x) => (x.filial_id ?? "matriz") === u.id)) {
+        const c = cats.get((l as any).categoria ?? "outros") ?? { e: 0, s: 0 };
+        if (l.tipo === "entrada") c.e += Number(l.valor); else c.s += Number(l.valor);
+        cats.set((l as any).categoria ?? "outros", c);
+      }
+      for (const [k, c] of cats) rows.push([u.nome, k, c.e, c.s, c.e - c.s]);
+    }
+    rows.push([permitidas ? "Total das minhas unidades" : "Total da empresa", "TOTAL", tot.e, tot.s, tot.e - tot.s]);
+    exportToExcel("demonstrativo-por-unidade", ["Unidade", "Categoria", "Entradas", "Saídas", "Saldo"], rows);
+  }
   return (
     <Card>
       <CardContent className="space-y-2 p-4">
-        <div className="text-sm font-semibold">Por filial <span className="text-xs font-normal text-muted-foreground">(período e filtros escolhidos)</span></div>
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-sm font-semibold">Demonstrativo por unidade <span className="text-xs font-normal text-muted-foreground">(período e filtros escolhidos)</span></div>
+          <Button size="sm" variant="outline" onClick={baixar}>Baixar Excel</Button>
+        </div>
         <div className="divide-y text-sm">
           {por.map((u) => (
             <div key={u.id} className="grid grid-cols-[1fr_auto] gap-x-3 py-2 sm:grid-cols-[1fr_repeat(3,auto)]">
