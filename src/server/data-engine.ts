@@ -1881,6 +1881,7 @@ export async function executeQuery(req: QueryReq, ctx: EngineCtx): Promise<Query
       stmt = `insert into ${T} (${cols.map(q).join(", ")}) values ${valuesSql}`;
       if (req.op === "upsert") {
         const conflict = req.onConflict ? req.onConflict.split(",").map((x) => x.trim()) : info.pk;
+        if (req.table === "config_pagamento" && !conflict.includes("unidade")) conflict.push("unidade"); // chave agora é (empresa, unidade)
         if (!conflict.length) throw new Error("upsert sem chave de conflito");
         let upd = cols.filter((c) => !conflict.includes(c));
         let pred: string | null = null;
