@@ -653,6 +653,7 @@ export const fechamentosGestor = pgTable("fechamentos_gestor", {
 
 export const configPagamento = pgTable("config_pagamento", {
   empresaId: text("empresa_id").primaryKey(),
+  unidade: text("unidade").notNull().default("matriz"),
   ciclo: text("ciclo").notNull().default("quinzenal"),
   antecipacaoAtiva: boolean("antecipacao_ativa").notNull().default(false),
   antecipacaoPercentual: numeric("antecipacao_percentual", { precision: 5, scale: 2 }).notNull().default("10"),
@@ -663,6 +664,7 @@ export const configPagamento = pgTable("config_pagamento", {
 
 export const antecipacoes = pgTable("antecipacoes", {
   id: uuid("id").primaryKey().defaultRandom(),
+  filialId: uuid("filial_id"),
   empresaId: text("empresa_id").notNull(),
   entregadorId: text("entregador_id").notNull(),
   valorBruto: numeric("valor_bruto", { precision: 10, scale: 2 }).notNull(),

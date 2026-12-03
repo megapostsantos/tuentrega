@@ -7,10 +7,13 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { useUnidade, naUnidade } from "@/lib/unidade";
+import { useFiliaisAtivas } from "@/components/UnidadesMembro";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 type Config = { ciclo: string; antecipacao_ativa: boolean; antecipacao_percentual: number; limite_percentual: number; valor_minimo: number };
 type Pedido = {
+  filial_id?: string | null;
   id: string; entregador_id: string; valor_bruto: number; percentual: number; desconto: number; valor_liquido: number;
   status: string; created_at: string; paga_em: string | null; abatida_em: string | null;
   entregadores?: { nome_completo?: string | null; pix_tipo?: string | null; pix_chave?: string | null } | null;
@@ -26,10 +29,16 @@ export function AntecipacoesEmpresa({ empresaId }: { empresaId: string }) {
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [aberto, setAberto] = useState(false);
+  const filtro = useUnidade();
+  const filiais = useFiliaisAtivas(empresaId);
+  // a configuração é de uma unidade só: a que está em foco ("todas" edita a Matriz)
+  const unidadeCfg = filtro === "todas" ? "matriz" : filtro;
+  const nomeUnidade = unidadeCfg === "matriz" ? "Matriz" : (filiais.find((f) => f.id === unidadeCfg)?.nome ?? "Filial");
 
   async function load() {
     const sb = supabase as any;
-    const { data: c } = await sb.from("config_pagamento").select("*").eq("empresa_id", empresaId).maybeSingle();
+    const { data: c } = await sb.from("config_pagamento").select("*").eq("empresa_id", empresaId).eq("unidade", unidadeCfg).maybeSingle();
+    setCfg(PADRAO);
     if (c) setCfg({
       ciclo: c.ciclo, antecipacao_ativa: !!c.antecipacao_ativa, antecipacao_percentual: Number(c.antecipacao_percentual),
       limite_percentual: Number(c.limite_percentual), valor_minimo: Number(c.valor_minimo),
@@ -41,18 +50,18 @@ export function AntecipacoesEmpresa({ empresaId }: { empresaId: string }) {
     setPedidos(((p as Pedido[]) ?? []).filter((x) => x.status !== "paga" || !x.abatida_em));
     setLoading(false);
   }
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, [empresaId]);
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [empresaId, unidadeCfg]);
 
   async function salvar() {
     if (cfg.antecipacao_percentual < 0 || cfg.antecipacao_percentual > 50) return toast.error("O percentual deve ficar entre 0% e 50%.");
     if (cfg.limite_percentual < 1 || cfg.limite_percentual > 100) return toast.error("O limite deve ficar entre 1% e 100%.");
     setSaving(true);
     const { error } = await supabase.from("config_pagamento").upsert({
-      empresa_id: empresaId, ...cfg, updated_at: new Date().toISOString(),
-    } as any, { onConflict: "empresa_id" });
+      empresa_id: empresaId, unidade: unidadeCfg, ...cfg, updated_at: new Date().toISOString(),
+    } as any, { onConflict: "empresa_id,unidade" });
     setSaving(false);
     if (error) return toast.error(error.message);
-    toast.success("Configuração salva.");
+    toast.success(`Configuração salva (${nomeUnidade}).`);
   }
 
   async function atualizar(p: Pedido, patch: Record<string, unknown>, msg: string) {
@@ -65,8 +74,9 @@ export function AntecipacoesEmpresa({ empresaId }: { empresaId: string }) {
   }
 
   const agora = () => new Date().toISOString();
-  const pendentes = pedidos.filter((p) => p.status === "solicitada");
-  const aAbater = pedidos.filter((p) => p.status === "paga" && !p.abatida_em);
+  const visiveis = pedidos.filter((p) => naUnidade(filtro, p.filial_id));
+  const pendentes = visiveis.filter((p) => p.status === "solicitada");
+  const aAbater = visiveis.filter((p) => p.status === "paga" && !p.abatida_em);
   const totalAbater = aAbater.reduce((s, p) => s + Number(p.valor_bruto), 0);
 
   if (loading) return null;
@@ -86,6 +96,7 @@ export function AntecipacoesEmpresa({ empresaId }: { empresaId: string }) {
       {aberto && (
         <Card>
           <CardContent className="grid gap-3 p-4 sm:grid-cols-2">
+            <p className="text-xs text-muted-foreground sm:col-span-2">Configuração da unidade <strong>{nomeUnidade}</strong>. Para configurar outra, troque a unidade no seletor acima.</p>
             <div className="space-y-1">
               <Label>Ciclo de pagamento</Label>
               <Select value={cfg.ciclo} onValueChange={(v) => setCfg({ ...cfg, ciclo: v })}>
@@ -129,17 +140,17 @@ export function AntecipacoesEmpresa({ empresaId }: { empresaId: string }) {
 
       <div className="grid grid-cols-3 gap-3">
         <Resumo label="Aguardando decisão" valor={String(pendentes.length)} />
-        <Resumo label="A pagar (PIX)" valor={brl(pedidos.filter((p) => p.status === "aprovada").reduce((s, p) => s + Number(p.valor_liquido), 0))} />
+        <Resumo label="A pagar (PIX)" valor={brl(visiveis.filter((p) => p.status === "aprovada").reduce((s, p) => s + Number(p.valor_liquido), 0))} />
         <Resumo label="A abater no ciclo" valor={brl(totalAbater)} />
       </div>
 
-      {pedidos.length === 0 ? (
+      {visiveis.length === 0 ? (
         <Card><CardContent className="p-4 text-sm text-muted-foreground">
           Nenhum pedido de antecipação no momento. {cfg.antecipacao_ativa ? "" : "A antecipação está desligada: ative em Configurar."}
         </CardContent></Card>
       ) : (
         <div className="space-y-2">
-          {pedidos.map((p) => (
+          {visiveis.map((p) => (
             <Card key={p.id}>
               <CardContent className="space-y-2 p-3 text-sm">
                 <div className="flex flex-wrap items-start justify-between gap-2">

@@ -22,7 +22,7 @@ ok("sem config: antecipação desligada", r.data?.ativa === false && r.data.disp
 r = await rpc(D1, "solicitar_antecipacao", { _empresa_id: "E1", _valor: 100 });
 ok("não solicita com antecipação desligada", !!r.error, r);
 
-r = await run(E1, { table: "config_pagamento", op: "upsert", values: { empresa_id: "E1", ciclo: "quinzenal", antecipacao_ativa: true, antecipacao_percentual: 10, limite_percentual: 80, valor_minimo: 50 }, onConflict: "empresa_id" });
+r = await run(E1, { table: "config_pagamento", op: "upsert", values: { empresa_id: "E1", ciclo: "quinzenal", antecipacao_ativa: true, antecipacao_percentual: 10, limite_percentual: 80, valor_minimo: 50 }, onConflict: "empresa_id,unidade" });
 ok("empresa grava a configuração", !r.error, r);
 r = await run(D1, { table: "config_pagamento", op: "select", columns: "*" });
 ok("entregador NÃO lê a configuração (percentual oculto)", r.data.length === 0, r);

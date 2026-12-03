@@ -71,9 +71,9 @@ function forbidden(msg = "Sem permissão"): never {
 
 // ---------- unidades (matriz e filiais) ----------
 // Cada filial funciona como uma empresa apartada: quem não tem a habilitação não vê, não altera nem cria nada nela.
-const UNIDADE_DIRETA = new Set(["operacoes", "rotas_operacao", "ofertas", "alocacoes", "financeiro_lancamentos", "pagamentos", "pagamentos_equipe", "recorrencias", "sugestoes_valor"]);
+const UNIDADE_DIRETA = new Set(["operacoes", "rotas_operacao", "ofertas", "alocacoes", "financeiro_lancamentos", "pagamentos", "pagamentos_equipe", "recorrencias", "sugestoes_valor", "antecipacoes"]);
 // tabelas financeiras da EMPRESA (não de uma unidade): supervisor limitado a algumas unidades não acessa
-const SO_DONO_OU_TODAS = new Set(["extratos_mensais", "antecipacoes", "config_pagamento", "dispatcher_team"]);
+const SO_DONO_OU_TODAS = new Set(["extratos_mensais", "dispatcher_team"]);
 const UNIDADE_VIA_OFERTA = new Set(["entregas_pacotes", "candidaturas", "ofertas_recusas", "entregas_ocorrencias", "ofertas_privadas_config", "fechamentos_gestor", "dispatcher_commissions"]);
 const UNIDADE_VIA_OPERACAO = new Set(["dispatcher_alocacoes"]);
 
@@ -83,6 +83,7 @@ function unidadeSql(table: string, alias: string, scope: Scope | null): string |
   const direta = UNIDADE_DIRETA.has(table), viaOferta = UNIDADE_VIA_OFERTA.has(table);
   if (table === "recorrencias_puladas") return `exists (select 1 from "recorrencias" _ur where _ur."id" = "${alias}"."recorrencia_id" and coalesce(_ur."filial_id"::text, 'matriz') = any(${scope.P(scope.unidades)}::text[]))`;
   const viaOp = UNIDADE_VIA_OPERACAO.has(table);
+  if (table === "config_pagamento") return `"${alias}"."unidade" = any(${scope.P(scope.unidades)}::text[])`;
   if (!direta && !viaOferta && !viaOp && table !== "filiais") return null; // só cria o parâmetro quando a tabela é mesmo limitada
   const u = `${scope.P(scope.unidades)}::text[]`;
   if (direta) return `coalesce("${alias}"."filial_id"::text, 'matriz') = any(${u})`;
@@ -97,6 +98,8 @@ const unidadePermitida = (scope: Scope, filial: unknown) => !scope.unidades || s
 async function exigirUnidadeLinha(table: string, row: Record<string, unknown>, scope: Scope) {
   if (!scope.unidades || scope.role !== "empresa") return;
   const nega = () => forbidden("Você não tem acesso a esta unidade");
+  if (table === "config_pagamento") { if (!unidadePermitida(scope, row.unidade)) nega(); return; }
+  if (table === "antecipacoes") { if (!unidadePermitida(scope, row.filial_id)) nega(); return; }
   if (table === "operacoes" || table === "financeiro_lancamentos" || table === "pagamentos" || table === "pagamentos_equipe" || table === "recorrencias") { if (!unidadePermitida(scope, row.filial_id)) nega(); return; }
   if (table === "recorrencias_puladas" && row.recorrencia_id) { const r = await query(`select "filial_id" from "recorrencias" where "id"::text = $1 and "empresa_id" = $2`, [String(row.recorrencia_id), scope.uid]); if (r[0] && !unidadePermitida(scope, r[0].filial_id)) nega(); return; }
   if (table === "rotas_operacao" || table === "ofertas" || table === "alocacoes") {
@@ -459,15 +462,15 @@ async function recusarRota(uid: string, args: Record<string, unknown>): Promise<
   return { data: { penalizado: tardia, pontos }, error: null, count: null };
 }
 
-async function infoAntecipacao(uid: string, empresaId: string) {
+async function infoAntecipacao(uid: string, empresaId: string, unidade = "matriz") {
   const rows = await query(
     `select
        coalesce((select sum("valor") from "ofertas" where "entregador_id"::text = $1 and "empresa_id"::text = $2
-                  and "status" in ('completed','closed') and coalesce("payment_status",'pending') = 'pending'), 0)::float as total,
+                  and coalesce("filial_id"::text,'matriz') = $3 and "status" in ('completed','closed') and coalesce("payment_status",'pending') = 'pending'), 0)::float as total,
        coalesce((select sum("valor_bruto") from "antecipacoes" where "entregador_id"::text = $1 and "empresa_id"::text = $2
-                  and "status" in ('solicitada','aprovada','paga') and "abatida_em" is null), 0)::float as aberto,
-       (select to_jsonb(c) from "config_pagamento" c where c."empresa_id"::text = $2) as cfg`,
-    [uid, empresaId],
+                  and coalesce("filial_id"::text,'matriz') = $3 and "status" in ('solicitada','aprovada','paga') and "abatida_em" is null), 0)::float as aberto,
+       (select to_jsonb(c) from "config_pagamento" c where c."empresa_id"::text = $2 and c."unidade" = $3) as cfg`,
+    [uid, empresaId, unidade],
   );
   const r = rows[0] ?? {};
   const cfg = r.cfg ?? null;
@@ -496,7 +499,8 @@ function calcAntecipacao(info: Awaited<ReturnType<typeof infoAntecipacao>>, valo
 async function runAntecipacao(fn: string, uid: string, args: Record<string, unknown>): Promise<QueryResp> {
   const empresaId = String(args._empresa_id ?? "");
   if (!empresaId) throw new Error("Empresa não informada");
-  const info = await infoAntecipacao(uid, empresaId);
+  const unidade = args._filial_id ? String(args._filial_id) : "matriz";
+  const info = await infoAntecipacao(uid, empresaId, unidade);
   if (fn === "saldo_antecipacao") {
     return { data: { ativa: info.ativa, total: info.total, aberto: info.aberto, disponivel: info.disponivel, minimo: info.minimo }, error: null, count: null };
   }
@@ -505,9 +509,9 @@ async function runAntecipacao(fn: string, uid: string, args: Record<string, unkn
     return { data: { valor: c.valor, desconto: c.desconto, liquido: c.liquido }, error: null, count: null };
   }
   const rows = await query(
-    `insert into "antecipacoes" ("empresa_id","entregador_id","valor_bruto","percentual","desconto","valor_liquido")
-     values ($1,$2,$3,$4,$5,$6) returning "id"`,
-    [empresaId, uid, c.valor, info.percentual, c.desconto, c.liquido],
+    `insert into "antecipacoes" ("empresa_id","entregador_id","valor_bruto","percentual","desconto","valor_liquido","filial_id")
+     values ($1,$2,$3,$4,$5,$6,$7) returning "id"`,
+    [empresaId, uid, c.valor, info.percentual, c.desconto, c.liquido, unidade === "matriz" ? null : unidade],
   );
   return { data: { id: rows[0]?.id, valor: c.valor, desconto: c.desconto, liquido: c.liquido }, error: null, count: null };
 }
@@ -776,6 +780,10 @@ const DDL_LAZY: string[] = [
   `UPDATE "pagamentos" p SET "filial_id" = (SELECT o."filial_id" FROM "ofertas" o WHERE o."id" = p."ofertas_ids"[1]) WHERE p."filial_id" IS NULL AND cardinality(p."ofertas_ids") > 0;`,
   `ALTER TABLE "filiais" ADD COLUMN IF NOT EXISTS "recusada_motivo" text;`,
   `UPDATE "empresas" SET "trial_ends_at" = "created_at" + interval '14 days' WHERE "trial_ends_at" <= "created_at" + interval '1 minute';`,
+  `ALTER TABLE "antecipacoes" ADD COLUMN IF NOT EXISTS "filial_id" uuid;`,
+  `ALTER TABLE "config_pagamento" ADD COLUMN IF NOT EXISTS "unidade" text DEFAULT 'matriz' NOT NULL;`,
+  `ALTER TABLE "config_pagamento" DROP CONSTRAINT IF EXISTS "config_pagamento_pkey";`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "uq_config_pagamento_unidade" ON "config_pagamento" ("empresa_id","unidade");`,
   `ALTER TABLE "pagamentos" ADD COLUMN IF NOT EXISTS "adicional" numeric DEFAULT 0 NOT NULL;`,
   `ALTER TABLE "pagamentos" ADD COLUMN IF NOT EXISTS "adicional_motivo" text;`,
   `ALTER TABLE "operacoes" ADD COLUMN IF NOT EXISTS "recebido_em" timestamp;`,

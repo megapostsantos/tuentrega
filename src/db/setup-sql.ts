@@ -2358,4 +2358,12 @@ ALTER TABLE "recorrencias" ADD COLUMN IF NOT EXISTS "filial_id" uuid;
 ALTER TABLE "sugestoes_valor" ADD COLUMN IF NOT EXISTS "filial_id" uuid;
 -- @@
 UPDATE "pagamentos" p SET "filial_id" = (SELECT o."filial_id" FROM "ofertas" o WHERE o."id" = p."ofertas_ids"[1]) WHERE p."filial_id" IS NULL AND cardinality(p."ofertas_ids") > 0;
+-- @@
+ALTER TABLE "antecipacoes" ADD COLUMN IF NOT EXISTS "filial_id" uuid;
+-- @@
+ALTER TABLE "config_pagamento" ADD COLUMN IF NOT EXISTS "unidade" text DEFAULT 'matriz' NOT NULL;
+-- @@
+ALTER TABLE "config_pagamento" DROP CONSTRAINT IF EXISTS "config_pagamento_pkey";
+-- @@
+CREATE UNIQUE INDEX IF NOT EXISTS "uq_config_pagamento_unidade" ON "config_pagamento" ("empresa_id","unidade");
 `;
