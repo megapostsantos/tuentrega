@@ -31,3 +31,9 @@ export function aplicaUnidade<T extends { is: (c: string, v: null) => T; eq: (c:
 export function naUnidade(unidade: string, filialId: string | null | undefined): boolean {
   return unidade === "todas" || (unidade === "matriz" ? !filialId : filialId === unidade);
 }
+
+/** Em que unidade um cadastro novo deve nascer: a que está em foco; em "todas", a Matriz (ou a primeira habilitada). Retorna o filial_id (null = Matriz). */
+export function filialParaCriar(filtro: string, permitidas: string[] | null | undefined): string | null {
+  const alvo = filtro !== "todas" ? filtro : (!permitidas || permitidas.includes("matriz") ? "matriz" : permitidas[0]);
+  return alvo === "matriz" || !alvo ? null : alvo;
+}

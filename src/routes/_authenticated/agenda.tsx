@@ -8,6 +8,8 @@ import { toast } from "sonner";
 import { CalendarDays, Plus, Loader2, ChevronLeft, ChevronRight } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
+import { useUnidade, aplicaUnidade, filialParaCriar } from "@/lib/unidade";
+import { SeletorUnidade } from "@/components/SeletorUnidade";
 import { PageHeader } from "@/components/PageHeader";
 import { EmptyModule } from "@/components/EmptyModule";
 import { Button } from "@/components/ui/button";
@@ -93,6 +95,8 @@ function AgendaPage() {
 
 function AgendaContent({ userId, isAdmin }: { userId: string; isAdmin: boolean }) {
   const qc = useQueryClient();
+  const unidade = useUnidade();
+  const { unidades: unidadesPermitidas } = useAuth();
   const [view, setView] = useState<"semana" | "mes">("semana");
   const [cursor, setCursor] = useState<Date>(() => new Date());
   const [openNew, setOpenNew] = useState(false);
@@ -116,7 +120,7 @@ function AgendaContent({ userId, isAdmin }: { userId: string; isAdmin: boolean }
   }, [view, cursor]);
 
   const eventsQ = useQuery({
-    queryKey: ["agenda-events", userId, isAdmin, range.start.toISOString(), range.end.toISOString()],
+    queryKey: ["agenda-events", userId, isAdmin, unidade, range.start.toISOString(), range.end.toISOString()],
     queryFn: async (): Promise<AgendaEvent[]> => {
       const sb = supabase as any;
       const startIso = range.start.toISOString();
@@ -159,6 +163,7 @@ function AgendaContent({ userId, isAdmin }: { userId: string; isAdmin: boolean }
         .gte("data_prevista", startDate)
         .lt("data_prevista", endDate);
       if (!isAdmin) previsoesQ.eq("empresa_id", userId);
+      if (!isAdmin) { aplicaUnidade(previsoesQ, unidade); aplicaUnidade(eventosQ, unidade); aplicaUnidade(ofertasQ, unidade); aplicaUnidade(pagamentosQ, unidade); }
 
       const [ev, of, pk, pg, pv] = await Promise.all([eventosQ, ofertasQ, pacotesQ, pagamentosQ, previsoesQ]);
 
@@ -254,6 +259,7 @@ function AgendaContent({ userId, isAdmin }: { userId: string; isAdmin: boolean }
       const { error } = await sb.from("eventos_agenda").insert({
         ...payload,
         empresa_id: isAdmin ? payload.empresa_id ?? userId : userId,
+        filial_id: isAdmin ? null : filialParaCriar(unidade, unidadesPermitidas),
         created_by: userId,
       });
       if (error) throw error;
@@ -288,6 +294,7 @@ function AgendaContent({ userId, isAdmin }: { userId: string; isAdmin: boolean }
         }
       />
 
+      {!isAdmin && <SeletorUnidade />}
       {!isAdmin && <PrevisoesEmpresa empresaId={userId} />}
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card p-3">

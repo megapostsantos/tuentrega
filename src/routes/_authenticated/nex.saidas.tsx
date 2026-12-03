@@ -4,6 +4,8 @@ import { toast } from "sonner";
 import { Loader2, Plus, Download, AlertTriangle, Truck } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
+import { useUnidade, aplicaUnidade, filialParaCriar } from "@/lib/unidade";
+import { SeletorUnidade } from "@/components/SeletorUnidade";
 import { PageHeader } from "@/components/PageHeader";
 import { NexStats } from "@/components/summaries/NexStats";
 
@@ -44,6 +46,7 @@ function todayStr() {
 
 function SaidasNexPage() {
   const { role, loading } = useAuth();
+  const unidade = useUnidade();
   const [date, setDate] = useState(todayStr());
   const [saidas, setSaidas] = useState<Saida[]>([]);
   const [entregadores, setEntregadores] = useState<Entregador[]>([]);
@@ -54,10 +57,10 @@ function SaidasNexPage() {
   async function refresh() {
     setBusy(true);
     const [{ data: sd }, { data: md }] = await Promise.all([
-      (supabase as any)
+      aplicaUnidade((supabase as any)
         .from("saidas_nex")
         .select("*, entregador:entregadores(id,nome_completo,placa), insucessos_nex(id)")
-        .eq("data_saida", date)
+        .eq("data_saida", date), role === "admin" ? "todas" : unidade)
         .order("hora_saida", { ascending: false }),
       (supabase as any).from("entregadores").select("id,nome_completo,placa").order("nome_completo"),
     ]);
@@ -73,7 +76,7 @@ function SaidasNexPage() {
 
   useEffect(() => {
     if (role === "admin" || role === "empresa") refresh();
-  }, [role, date]);
+  }, [role, date, unidade]);
 
   if (loading) return <div className="flex h-64 items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>;
   if (role !== "admin" && role !== "empresa") {
@@ -102,6 +105,7 @@ function SaidasNexPage() {
   return (
     <div className="space-y-6 p-4 sm:p-6">
       <PageHeader title="Saídas do dia" description="Registro de saídas do serviço NEX — motoristas são os entregadores cadastrados" />
+      {role === "empresa" && <SeletorUnidade />}
       <NexStats />
 
       <div className="flex flex-wrap items-end gap-3">
@@ -194,6 +198,8 @@ function NovaSaidaDialog({
 }: {
   open: boolean; onClose: () => void; entregadores: Entregador[]; onDone: () => void; date: string;
 }) {
+  const { unidades: unidadesPermitidas } = useAuth();
+  const filialNova = filialParaCriar(useUnidade(), unidadesPermitidas);
   const [entregadorId, setEntregadorId] = useState<string>("");
   const [qrSaca, setQrSaca] = useState("");
   const [codigoNx, setCodigoNx] = useState("");
@@ -212,6 +218,7 @@ function NovaSaidaDialog({
     if (!qrSaca.trim() || !codigoNx.trim()) { toast.error("Preencha QR da saca e código NX"); return; }
     setSaving(true);
     const { error } = await (supabase as any).from("saidas_nex").insert({
+      filial_id: filialNova,
       data_saida: date,
       entregador_id: entregadorId,
       qr_saca: qrSaca.trim(),

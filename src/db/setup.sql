@@ -2365,3 +2365,15 @@ ALTER TABLE "config_pagamento" ADD COLUMN IF NOT EXISTS "unidade" text DEFAULT '
 ALTER TABLE "config_pagamento" DROP CONSTRAINT IF EXISTS "config_pagamento_pkey";
 -- @@
 CREATE UNIQUE INDEX IF NOT EXISTS "uq_config_pagamento_unidade" ON "config_pagamento" ("empresa_id","unidade");
+-- @@
+ALTER TABLE "agenda_previsoes" ADD COLUMN IF NOT EXISTS "filial_id" uuid;
+-- @@
+ALTER TABLE "zonas_empresa" ADD COLUMN IF NOT EXISTS "filial_id" uuid;
+-- @@
+ALTER TABLE "saidas_nex" ADD COLUMN IF NOT EXISTS "filial_id" uuid;
+-- @@
+ALTER TABLE "eventos_agenda" ADD COLUMN IF NOT EXISTS "filial_id" uuid;
+-- @@
+ALTER TABLE "extratos_mensais" ADD COLUMN IF NOT EXISTS "filial_id" uuid;
+-- @@
+ALTER TABLE "dispatcher_team" ADD COLUMN IF NOT EXISTS "filial_id" uuid;

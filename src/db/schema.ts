@@ -444,6 +444,7 @@ export const pagamentos = pgTable(
 );
 
 export const extratosMensais = pgTable("extratos_mensais", {
+  filialId: uuid("filial_id"),
   id: uuid("id").primaryKey().defaultRandom(),
   entregadorId: text("entregador_id").notNull(),
   mesReferencia: text("mes_referencia").notNull(),
@@ -589,6 +590,7 @@ export const candidaturas = pgTable("candidaturas", {
 });
 
 export const zonasEmpresa = pgTable("zonas_empresa", {
+  filialId: uuid("filial_id"),
   id: uuid("id").primaryKey().defaultRandom(),
   empresaId: text("empresa_id").notNull(),
   nome: text("nome").notNull(),
@@ -709,6 +711,7 @@ export const agendaCompromissos = pgTable(
 );
 
 export const agendaPrevisoes = pgTable("agenda_previsoes", {
+  filialId: uuid("filial_id"),
   id: uuid("id").primaryKey().defaultRandom(),
   empresaId: text("empresa_id").notNull(),
   dataPrevista: date("data_prevista").notNull(),
@@ -857,6 +860,7 @@ export const userNotifications = pgTable("user_notifications", {
 });
 
 export const saidasNex = pgTable("saidas_nex", {
+  filialId: uuid("filial_id"),
   id: uuid("id").primaryKey().defaultRandom(),
   codigoNx: text("codigo_nx").notNull(),
   qrSaca: text("qr_saca").notNull(),
@@ -950,6 +954,7 @@ export const dispatcherCommissions = pgTable("dispatcher_commissions", {
 });
 
 export const dispatcherTeam = pgTable("dispatcher_team", {
+  filialId: uuid("filial_id"),
   id: uuid("id").primaryKey().defaultRandom(),
   dispatcherId: text("dispatcher_id").notNull(),
   empresaId: text("empresa_id").notNull(),
@@ -967,6 +972,7 @@ export const dispatcherTeam = pgTable("dispatcher_team", {
 });
 
 export const eventosAgenda = pgTable("eventos_agenda", {
+  filialId: uuid("filial_id"),
   id: uuid("id").primaryKey().defaultRandom(),
   empresaId: text("empresa_id").references(() => empresas.id, {
     onDelete: "cascade",

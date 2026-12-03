@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import { Loader2, Download, Truck } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
+import { useUnidade, aplicaUnidade, filialParaCriar } from "@/lib/unidade";
+import { SeletorUnidade } from "@/components/SeletorUnidade";
 import { PageHeader } from "@/components/PageHeader";
 import { EmptyModule } from "@/components/EmptyModule";
 import { Button } from "@/components/ui/button";
@@ -32,6 +34,7 @@ type Row = {
 
 function HistoricoNexPage() {
   const { role, loading } = useAuth();
+  const unidade = useUnidade();
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [entregadorId, setEntregadorId] = useState<string>("all");
@@ -56,13 +59,14 @@ function HistoricoNexPage() {
     if (to) q = q.lte("data_saida", to);
     if (entregadorId !== "all") q = q.eq("entregador_id", entregadorId);
     if (status !== "all") q = q.eq("status", status);
+    if (role !== "admin") q = aplicaUnidade(q, unidade);
     const { data } = await q;
     setRows(((data ?? []) as any[]).map((s) => ({ ...s, insucessos_count: (s.insucessos_nex ?? []).length })));
     setBusy(false);
   }
   useEffect(() => {
     if (role === "admin" || role === "empresa") { loadEntregadores(); refresh(); }
-  }, [role]);
+  }, [role, unidade]);
 
   if (loading) return <div className="flex h-64 items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>;
   if (role !== "admin" && role !== "empresa") {
@@ -91,6 +95,7 @@ function HistoricoNexPage() {
   return (
     <div className="space-y-6 p-4 sm:p-6">
       <PageHeader title="Histórico NEX" description="Todas as saídas NEX com filtros" />
+      {role === "empresa" && <SeletorUnidade />}
       <div className="flex flex-wrap items-end gap-3">
         <div className="grid gap-1.5">
           <Label>De</Label>

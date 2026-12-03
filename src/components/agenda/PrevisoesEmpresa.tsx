@@ -1,5 +1,6 @@
 import { AudienciaSelect, audienciaSalva, type Audiencia } from "@/components/AudienciaSelect";
 import { useAuth } from "@/hooks/use-auth";
+import { useUnidade, aplicaUnidade, filialParaCriar } from "@/lib/unidade";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { CalendarPlus, Loader2, Users, Lock, Unlock, Trash2 } from "lucide-react";
@@ -47,6 +48,7 @@ const fmtData = (iso: string) =>
 const hojeISO = () => new Date().toISOString().slice(0, 10);
 
 export function PrevisoesEmpresa({ empresaId }: { empresaId: string }) {
+  const unidade = useUnidade();
   const [previsoes, setPrevisoes] = useState<Previsao[]>([]);
   const [comps, setComps] = useState<Compromisso[]>([]);
   const [loading, setLoading] = useState(true);
@@ -66,9 +68,9 @@ export function PrevisoesEmpresa({ empresaId }: { empresaId: string }) {
   }
 
   async function load() {
-    const { data: pv } = await supabase
+    const { data: pv } = await aplicaUnidade((supabase as any)
       .from("agenda_previsoes").select("*").eq("empresa_id", empresaId)
-      .gte("data_prevista", hojeISO()).order("data_prevista", { ascending: true });
+      .gte("data_prevista", hojeISO()), unidade).order("data_prevista", { ascending: true });
     const list = (pv as Previsao[]) ?? [];
     setPrevisoes(list);
     if (list.length) {
@@ -96,7 +98,7 @@ export function PrevisoesEmpresa({ empresaId }: { empresaId: string }) {
     } else { setZonasPrev([]); setCands([]); }
     setLoading(false);
   }
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, [empresaId]);
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [empresaId, unidade]);
 
   async function salvarAjuste(c: Compromisso) {
     const raw = ajustes[c.id];
@@ -262,7 +264,8 @@ function NovaPrevisao({
   const [data, setData] = useState(amanha);
   const [pacotes, setPacotes] = useState("150");
   const [porRota, setPorRota] = useState("50");
-  const { isOperador } = useAuth();
+  const { isOperador, unidades: unidadesPermitidas } = useAuth();
+  const unidadeNova = filialParaCriar(useUnidade(), unidadesPermitidas);
   const [valor, setValor] = useState("1.80");
   useEffect(() => {
     if (!open || isOperador) return;
@@ -284,10 +287,10 @@ function NovaPrevisao({
   const [zPac, setZPac] = useState("");
   useEffect(() => {
     if (!open) return;
-    (supabase as any).from("zonas_empresa").select("id, nome, pacotes_tipicos").eq("empresa_id", empresaId).eq("ativa", true).order("nome")
+    aplicaUnidade((supabase as any).from("zonas_empresa").select("id, nome, pacotes_tipicos").eq("empresa_id", empresaId).eq("ativa", true), unidadeNova === null ? "matriz" : unidadeNova).order("nome")
       .then(({ data }: any) => setCatalogo(data ?? []));
     setSel({});
-  }, [open, empresaId]);
+  }, [open, empresaId, unidadeNova]);
   const zSel = catalogo.filter((z) => sel[z.id] !== undefined);
   const nPac = zSel.length ? zSel.reduce((s, z) => s + (sel[z.id] || 0), 0) : Math.max(0, parseInt(pacotes, 10) || 0);
   const nRota = Math.max(1, parseInt(porRota, 10) || 1);
@@ -296,7 +299,7 @@ function NovaPrevisao({
   async function addZona() {
     const nome = zNome.trim();
     if (!nome) return;
-    const { data, error } = await (supabase as any).from("zonas_empresa").insert({ nome, pacotes_tipicos: Math.max(0, parseInt(zPac, 10) || 0) }).select("id, nome, pacotes_tipicos").single();
+    const { data, error } = await (supabase as any).from("zonas_empresa").insert({ filial_id: unidadeNova, nome, pacotes_tipicos: Math.max(0, parseInt(zPac, 10) || 0) }).select("id, nome, pacotes_tipicos").single();
     if (error) return toast.error(error.message.includes("duplicate") || error.message.includes("unique") ? "Essa zona já existe." : error.message);
     setCatalogo((c) => [...c, data].sort((a, b) => a.nome.localeCompare(b.nome)));
     setSel((s) => ({ ...s, [data.id]: data.pacotes_tipicos || 0 }));
@@ -314,6 +317,7 @@ function NovaPrevisao({
     setSaving(true);
     const { data: criada, error } = await (supabase as any).from("agenda_previsoes").insert({
       empresa_id: empresaId,
+      filial_id: unidadeNova,
       data_prevista: data,
       pacotes_estimados: nPac,
       rotas_estimadas: rotas,

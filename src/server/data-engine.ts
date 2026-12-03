@@ -71,11 +71,12 @@ function forbidden(msg = "Sem permissão"): never {
 
 // ---------- unidades (matriz e filiais) ----------
 // Cada filial funciona como uma empresa apartada: quem não tem a habilitação não vê, não altera nem cria nada nela.
-const UNIDADE_DIRETA = new Set(["operacoes", "rotas_operacao", "ofertas", "alocacoes", "financeiro_lancamentos", "pagamentos", "pagamentos_equipe", "recorrencias", "sugestoes_valor", "antecipacoes"]);
+const UNIDADE_DIRETA = new Set(["operacoes", "rotas_operacao", "ofertas", "alocacoes", "financeiro_lancamentos", "pagamentos", "pagamentos_equipe", "recorrencias", "sugestoes_valor", "antecipacoes", "agenda_previsoes", "zonas_empresa", "saidas_nex", "eventos_agenda", "extratos_mensais", "dispatcher_team"]);
 // tabelas financeiras da EMPRESA (não de uma unidade): supervisor limitado a algumas unidades não acessa
-const SO_DONO_OU_TODAS = new Set(["extratos_mensais", "dispatcher_team"]);
+const SO_DONO_OU_TODAS = new Set<string>([]);
 const UNIDADE_VIA_OFERTA = new Set(["entregas_pacotes", "candidaturas", "ofertas_recusas", "entregas_ocorrencias", "ofertas_privadas_config", "fechamentos_gestor", "dispatcher_commissions"]);
-const UNIDADE_VIA_OPERACAO = new Set(["dispatcher_alocacoes"]);
+const UNIDADE_VIA_OPERACAO = new Set(["dispatcher_alocacoes", "auditoria_faixas"]);
+const UNIDADE_VIA_PREVISAO = new Set(["agenda_previsao_zonas", "agenda_compromissos", "agenda_zona_candidaturas"]);
 
 /** Condição SQL que limita a linha às unidades habilitadas da pessoa (null = sem limite). */
 function unidadeSql(table: string, alias: string, scope: Scope | null): string | null {
@@ -84,10 +85,12 @@ function unidadeSql(table: string, alias: string, scope: Scope | null): string |
   if (table === "recorrencias_puladas") return `exists (select 1 from "recorrencias" _ur where _ur."id" = "${alias}"."recorrencia_id" and coalesce(_ur."filial_id"::text, 'matriz') = any(${scope.P(scope.unidades)}::text[]))`;
   const viaOp = UNIDADE_VIA_OPERACAO.has(table);
   if (table === "config_pagamento") return `"${alias}"."unidade" = any(${scope.P(scope.unidades)}::text[])`;
-  if (!direta && !viaOferta && !viaOp && table !== "filiais") return null; // só cria o parâmetro quando a tabela é mesmo limitada
+  const viaPrev = UNIDADE_VIA_PREVISAO.has(table);
+  if (!direta && !viaOferta && !viaOp && !viaPrev && table !== "filiais") return null; // só cria o parâmetro quando a tabela é mesmo limitada
   const u = `${scope.P(scope.unidades)}::text[]`;
   if (direta) return `coalesce("${alias}"."filial_id"::text, 'matriz') = any(${u})`;
   if (table === "filiais") return `"${alias}"."id"::text = any(${u})`;
+  if (viaPrev) return `exists (select 1 from "agenda_previsoes" _ua where _ua."id"::text = "${alias}"."previsao_id"::text and coalesce(_ua."filial_id"::text, 'matriz') = any(${u}))`;
   if (viaOp) return `exists (select 1 from "operacoes" _up where _up."id"::text = "${alias}"."operacao_id"::text and coalesce(_up."filial_id"::text, 'matriz') = any(${u}))`;
   return `exists (select 1 from "ofertas" _uo where _uo."id"::text = "${alias}"."oferta_id"::text and coalesce(_uo."filial_id"::text, 'matriz') = any(${u}))`;
 }
@@ -99,6 +102,8 @@ async function exigirUnidadeLinha(table: string, row: Record<string, unknown>, s
   if (!scope.unidades || scope.role !== "empresa") return;
   const nega = () => forbidden("Você não tem acesso a esta unidade");
   if (table === "config_pagamento") { if (!unidadePermitida(scope, row.unidade)) nega(); return; }
+  if (["agenda_previsoes", "zonas_empresa", "saidas_nex", "eventos_agenda", "extratos_mensais", "dispatcher_team", "sugestoes_valor"].includes(table)) { if (!unidadePermitida(scope, row.filial_id)) nega(); return; }
+  if (UNIDADE_VIA_PREVISAO.has(table) && row.previsao_id) { const r = await query(`select "filial_id" from "agenda_previsoes" where "id"::text = $1 and "empresa_id" = $2`, [String(row.previsao_id), scope.uid]); if (r[0] && !unidadePermitida(scope, r[0].filial_id)) nega(); return; }
   if (table === "antecipacoes") { if (!unidadePermitida(scope, row.filial_id)) nega(); return; }
   if (table === "operacoes" || table === "financeiro_lancamentos" || table === "pagamentos" || table === "pagamentos_equipe" || table === "recorrencias") { if (!unidadePermitida(scope, row.filial_id)) nega(); return; }
   if (table === "recorrencias_puladas" && row.recorrencia_id) { const r = await query(`select "filial_id" from "recorrencias" where "id"::text = $1 and "empresa_id" = $2`, [String(row.recorrencia_id), scope.uid]); if (r[0] && !unidadePermitida(scope, r[0].filial_id)) nega(); return; }
@@ -780,6 +785,12 @@ const DDL_LAZY: string[] = [
   `UPDATE "pagamentos" p SET "filial_id" = (SELECT o."filial_id" FROM "ofertas" o WHERE o."id" = p."ofertas_ids"[1]) WHERE p."filial_id" IS NULL AND cardinality(p."ofertas_ids") > 0;`,
   `ALTER TABLE "filiais" ADD COLUMN IF NOT EXISTS "recusada_motivo" text;`,
   `UPDATE "empresas" SET "trial_ends_at" = "created_at" + interval '14 days' WHERE "trial_ends_at" <= "created_at" + interval '1 minute';`,
+  `ALTER TABLE "agenda_previsoes" ADD COLUMN IF NOT EXISTS "filial_id" uuid;`,
+  `ALTER TABLE "zonas_empresa" ADD COLUMN IF NOT EXISTS "filial_id" uuid;`,
+  `ALTER TABLE "saidas_nex" ADD COLUMN IF NOT EXISTS "filial_id" uuid;`,
+  `ALTER TABLE "eventos_agenda" ADD COLUMN IF NOT EXISTS "filial_id" uuid;`,
+  `ALTER TABLE "extratos_mensais" ADD COLUMN IF NOT EXISTS "filial_id" uuid;`,
+  `ALTER TABLE "dispatcher_team" ADD COLUMN IF NOT EXISTS "filial_id" uuid;`,
   `ALTER TABLE "antecipacoes" ADD COLUMN IF NOT EXISTS "filial_id" uuid;`,
   `ALTER TABLE "config_pagamento" ADD COLUMN IF NOT EXISTS "unidade" text DEFAULT 'matriz' NOT NULL;`,
   `ALTER TABLE "config_pagamento" DROP CONSTRAINT IF EXISTS "config_pagamento_pkey";`,
