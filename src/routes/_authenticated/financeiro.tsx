@@ -18,6 +18,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { PageHeader } from "@/components/PageHeader";
 import { FinanceiroStats } from "@/components/summaries/FinanceiroStats";
 import { SeletorUnidade } from "@/components/SeletorUnidade";
+import { DemonstrativoGrupo } from "@/components/GrupoEmpresas";
 import { naUnidade, useUnidade } from "@/lib/unidade";
 import { useFiliaisAtivas } from "@/components/UnidadesMembro";
 
@@ -579,7 +580,7 @@ function FinanceiroEmpresa({ empresaId }: { empresaId: string }) {
         }
       />
 
-      <SeletorUnidade />
+      <DemonstrativoGrupo />
 
       <FinanceiroStats empresaId={empresaId} unidade={unidade} />
 

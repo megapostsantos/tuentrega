@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useSession } from "@/lib/auth-client";
 import { useImpersonation } from "@/lib/impersonation";
 import { useModo, setModo, type Modo } from "@/lib/modo";
+import { useEmpresaAtiva } from "@/lib/empresa-ativa";
 
 export type AppRole = "admin" | "empresa" | "dispatcher" | "entregador";
 
@@ -57,6 +58,7 @@ export function useAuth(): AuthState {
   const ehOperador = (sessionData?.user as any)?.role === "operador";
   const equipe = useEquipe(sessionData?.user?.id, ehOperador);
   const modoSalvo = useModo();
+  const ativa = useEmpresaAtiva();
 
   const user = sessionData?.user ?? null;
   const session = sessionData?.session ?? null;
@@ -116,6 +118,15 @@ export function useAuth(): AuthState {
       alternarModo: () => {},
       realUserId: user.id,
       realRole: "admin",
+    };
+  }
+
+  // dono atuando numa empresa do próprio grupo: tudo passa a ser dessa empresa (o servidor confere o vínculo)
+  if (user && role === "empresa" && ativa && ativa.dono === user.id && ativa.empresa !== user.id) {
+    return {
+      user: { ...user, id: ativa.empresa, name: ativa.nome || user.name },
+      session, role, roles, loading, isImpersonating: false, isOperador: false, isSupervisor: false, isEquipe: false,
+      unidades: null, podeAlternarModo: false, modo: "gestao", alternarModo: () => {}, realUserId: user.id, realRole: null,
     };
   }
 

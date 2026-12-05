@@ -30,6 +30,7 @@ function timeAgo(iso: string) {
   if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
   return `${Math.floor(diff / 86400)}d`;
 }
+import { EmpresaSwitcher } from "@/components/GrupoEmpresas";
 
 export function AppTopBar({ onOpenDrawer }: { onOpenDrawer: () => void }) {
   const { user, podeAlternarModo, modo, alternarModo } = useAuth();
@@ -105,6 +106,7 @@ export function AppTopBar({ onOpenDrawer }: { onOpenDrawer: () => void }) {
           </Link>
         </div>
 
+        <EmpresaSwitcher />
         {podeAlternarModo && (
           <button
             type="button"

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -9,12 +9,9 @@ export type Habilitacao = { todas: boolean; unidades: string[] };
 export type FilialLeve = { id: string; nome: string };
 
 export function useFiliaisAtivas(empresaId?: string) {
-  const [filiais, setFiliais] = useState<FilialLeve[]>([]);
-  useEffect(() => {
-    if (!empresaId) return;
-    (supabase as any).from("filiais").select("id, nome").eq("empresa_id", empresaId).eq("ativa", true).order("nome").then(({ data }: any) => setFiliais(data ?? []));
-  }, [empresaId]);
-  return filiais;
+  // cada unidade agora é uma empresa separada (grupo): o modelo antigo de "filiais" dentro da mesma conta fica escondido
+  void empresaId;
+  return useMemo<FilialLeve[]>(() => [], []);
 }
 
 export function resumoHabilitacao(h: Habilitacao, filiais: FilialLeve[]): string {

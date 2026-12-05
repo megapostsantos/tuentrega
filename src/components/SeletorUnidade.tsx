@@ -17,6 +17,8 @@ export function SeletorUnidade({ className = "" }: { className?: string }) {
     ...(!unidades || unidades.includes("matriz") ? [{ id: "matriz", nome: "Matriz" }] : []),
     ...filiais.filter((f) => !unidades || unidades.includes(f.id)),
   ];
+  return null; // unidades agora são empresas separadas (grupo); o seletor antigo não é mais usado
+  // eslint-disable-next-line no-unreachable
   if (filiais.length === 0 || permitidas.length < 2) return null;
   const opcoes = [{ id: "todas", nome: unidades ? "Todas as minhas" : "Todas as unidades" }, ...permitidas];
   const valida = opcoes.some((o) => o.id === ativa) ? ativa : "todas";

@@ -158,6 +158,7 @@ export const empresas = pgTable("empresas", {
   tmsPacotesPorRota: integer("tms_pacotes_por_rota"),
   tmsValorPadraoPacote: numeric("tms_valor_padrao_pacote"),
   aprovarCandidatos: boolean("aprovar_candidatos").notNull().default(true),
+  grupoDonoId: text("grupo_dono_id"),
 });
 
 export const entregadores = pgTable("entregadores", {

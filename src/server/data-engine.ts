@@ -18,6 +18,8 @@ export interface EngineCtx {
   autor?: string;
   /** unidades que a pessoa da equipe pode ver ("matriz" e/ou ids de filial). null/ausente = todas */
   unidades?: string[] | null;
+  /** dono (login real) quando está atuando numa empresa do próprio grupo */
+  dono?: string;
 }
 
 type Fk = { col: string; table: string; refCol: string };
@@ -45,6 +47,7 @@ for (const v of Object.values(schema)) {
 
 const BLOCKED = new Set(["user", "session", "account", "verification"]);
 interface Scope {
+  dono?: string;
   uid: string;
   role: Role;
   P: (v: unknown) => string;
@@ -62,7 +65,7 @@ function makeScope(ctx: EngineCtx, params: unknown[]): Scope | null {
   if ((role as string) === "recusado") throw Object.assign(new Error("Seu cadastro não foi aprovado. Fale com a TuEntrega."), { code: "403" });
   if (role !== "empresa" && role !== "entregador" && role !== "dispatcher")
     throw Object.assign(new Error("Sem permissão"), { code: "403" });
-  return { uid: ctx.userId, role, P: (v) => `$${params.push(v)}`, operador: !!ctx.operador, equipe: !!ctx.equipe || !!ctx.operador, autor: ctx.autor, unidades: ctx.unidades ?? null };
+  return { uid: ctx.userId, role, P: (v) => `$${params.push(v)}`, operador: !!ctx.operador, equipe: !!ctx.equipe || !!ctx.operador, autor: ctx.autor, unidades: ctx.unidades ?? null, dono: ctx.dono };
 }
 
 function forbidden(msg = "Sem permissão"): never {
@@ -791,6 +794,7 @@ const DDL_LAZY: string[] = [
   `ALTER TABLE "eventos_agenda" ADD COLUMN IF NOT EXISTS "filial_id" uuid;`,
   `ALTER TABLE "extratos_mensais" ADD COLUMN IF NOT EXISTS "filial_id" uuid;`,
   `ALTER TABLE "dispatcher_team" ADD COLUMN IF NOT EXISTS "filial_id" uuid;`,
+  `ALTER TABLE "empresas" ADD COLUMN IF NOT EXISTS "grupo_dono_id" text;`,
   `ALTER TABLE "antecipacoes" ADD COLUMN IF NOT EXISTS "filial_id" uuid;`,
   `ALTER TABLE "config_pagamento" ADD COLUMN IF NOT EXISTS "unidade" text DEFAULT 'matriz' NOT NULL;`,
   `ALTER TABLE "config_pagamento" DROP CONSTRAINT IF EXISTS "config_pagamento_pkey";`,
@@ -1450,6 +1454,58 @@ async function solicitarFilial(uid: string | null, args: Record<string, unknown>
   return { data: { ok: true }, error: null, count: null };
 }
 
+// ---------- grupo de empresas: cada unidade é uma empresa de verdade, ligada ao mesmo dono ----------
+async function runGrupo(fn: string, dono: string, args: Record<string, unknown>): Promise<QueryResp> {
+  await garantirTabelas();
+  const meu = await query(`select "id", coalesce("nome_fantasia","razao_social") as nome, "grupo_dono_id" from "empresas" where "id" = $1`, [dono]);
+  if (!meu[0]) throw new Error("Empresa não encontrada");
+  if (meu[0].grupo_dono_id) throw new Error("Esta empresa faz parte de um grupo e não pode criar outras");
+  const lista = async () => [
+    { id: String(meu[0].id), nome: String(meu[0].nome), principal: true },
+    ...(await query(`select "id", coalesce("nome_fantasia","razao_social") as nome from "empresas" where "grupo_dono_id" = $1 order by "created_at"`, [dono])).map((r: any) => ({ id: String(r.id), nome: String(r.nome), principal: false })),
+  ];
+  if (fn === "meu_grupo") return { data: await lista(), error: null, count: null };
+  if (fn === "criar_empresa_grupo") {
+    const t = (v: unknown, max: number) => { const x = String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max); return x || null; };
+    const nome = t(args.nome, 80);
+    if (!nome) throw new Error("Informe o nome da empresa");
+    const dup = (await lista()).some((e) => e.nome.toLowerCase() === nome.toLowerCase());
+    if (dup) throw new Error("Você já tem uma empresa com esse nome");
+    const id = crypto.randomUUID();
+    const email = `empresa-${id}@grupo.tuentrega.local`;
+    const cnpj = t(args.cnpj, 18);
+    if (cnpj) { const c = await query(`select 1 from "empresas" where "cnpj" = $1`, [cnpj]); if (c.length) throw new Error("Já existe uma empresa com esse CNPJ"); }
+    await runTransaction([
+      { text: `insert into "user" ("id","name","email","emailVerified","role") values ($1,$2,$3,true,'empresa')`, params: [id, nome, email] },
+      { text: `insert into "empresas" ("id","razao_social","nome_fantasia","cnpj","cidade","estado","whatsapp","responsavel","grupo_dono_id","trial_ends_at","plano")
+               select $1,$2,$2,$3,$4,$5,$6,"responsavel",$7,"trial_ends_at","plano" from "empresas" where "id" = $7`, params: [id, nome, cnpj, t(args.cidade, 60), t(args.estado, 2)?.toUpperCase() ?? null, t(args.whatsapp, 30), dono] },
+      { text: `insert into "aprovacoes_cadastro" ("user_id","status","tipo","motivo","decidido_em") values ($1,'aprovado','empresa','criada pelo dono no grupo',now()) on conflict do nothing`, params: [id] },
+    ]);
+    return { data: { id, nome }, error: null, count: null };
+  }
+  // demonstrativo_grupo: caixa de cada empresa no período + o total do grupo
+  const de = String(args._de ?? ""), ate = String(args._ate ?? "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(de) || !/^\d{4}-\d{2}-\d{2}$/.test(ate)) throw new Error("Período inválido");
+  const empresas = await lista();
+  const ids = empresas.map((e) => e.id);
+  const rows = await query(
+    `select e."id",
+       (coalesce((select sum("valor") from "financeiro_lancamentos" where "empresa_id" = e."id" and "tipo" = 'entrada' and "data_lancamento" between $2::date and $3::date), 0)
+        + coalesce((select sum(coalesce("total_pacotes_sistema",0) * coalesce("valor_ml_por_pacote",0)) from "operacoes" where "empresa_id" = e."id" and "recebido_em" is not null and ("recebido_em" at time zone 'America/Sao_Paulo')::date between $2::date and $3::date), 0))::float as entradas,
+       (coalesce((select sum("valor") from "financeiro_lancamentos" where "empresa_id" = e."id" and "tipo" = 'saida' and "data_lancamento" between $2::date and $3::date), 0)
+        + coalesce((select sum("valor_total") from "pagamentos" where "empresa_id" = e."id" and ("data_pagamento" at time zone 'America/Sao_Paulo')::date between $2::date and $3::date), 0)
+        + coalesce((select sum("valor") from "pagamentos_equipe" where "empresa_id" = e."id" and "data_pagamento" between $2::date and $3::date), 0))::float as saidas,
+       coalesce((select sum(coalesce("total_pacotes_sistema",0) * coalesce("valor_ml_por_pacote",0)) from "operacoes" where "empresa_id" = e."id" and "recebido_em" is null), 0)::float as a_receber,
+       coalesce((select sum("valor") from "ofertas" where "empresa_id" = e."id" and "status" in ('completed','closed') and coalesce("payment_status",'pending') = 'pending'), 0)::float as a_pagar
+     from "empresas" e where e."id" = any($1::text[])`, [ids, de, ate]);
+  const por = empresas.map((e) => {
+    const r: any = rows.find((x: any) => String(x.id) === e.id) ?? {};
+    const entradas = Number(r.entradas ?? 0), saidas = Number(r.saidas ?? 0);
+    return { ...e, entradas, saidas, saldo: entradas - saidas, a_receber: Number(r.a_receber ?? 0), a_pagar: Number(r.a_pagar ?? 0) };
+  });
+  return { data: por, error: null, count: null };
+}
+
 /** Edita uma rota que ainda não saiu: troca o nome e/ou o parceiro (ou devolve ao mercado). */
 async function editarRota(uid: string | null, args: Record<string, unknown>): Promise<QueryResp> {
   if (!uid) throw new Error("Informe a empresa");
@@ -1764,6 +1820,9 @@ export async function executeQuery(req: QueryReq, ctx: EngineCtx): Promise<Query
           if (String(a._entregador_id) !== scope.uid || !(pontos >= -30 && pontos <= 10)) forbidden();
         } else if (fn === "recusar_rota" || fn === "postular_zona" || fn === "cancelar_postulacao_zona" || fn === "candidatar_oferta" || fn === "cancelar_candidatura" || fn === "saldo_antecipacao" || fn === "simular_antecipacao" || fn === "solicitar_antecipacao") {
           if (scope.role === "empresa") forbidden();
+        } else if (fn === "meu_grupo" || fn === "criar_empresa_grupo" || fn === "demonstrativo_grupo") {
+          if (scope.role !== "empresa" || scope.equipe) forbidden("Somente o dono da empresa pode fazer isso");
+          return await runGrupo(fn, scope.dono ?? scope.uid, (req.rpc?.args ?? {}) as Record<string, unknown>);
         } else if (fn === "salvar_ordem_rota") {
           if (scope.role !== "empresa" && scope.role !== "entregador") forbidden();
         } else if (fn === "mover_pacotes" || fn === "publicar_rotas" || fn === "ajustar_pacotes_rota" || fn === "fechar_rota_gestor" || fn === "cadastrar_membro_equipe" || fn === "decidir_zona" || fn === "decidir_candidatura" || fn === "limpar_meus_dados" || fn === "limpar_historico_rotas" || fn === "editar_rota" || fn === "solicitar_filial" || fn === "gerar_recorrencias" || fn === "entregas_do_membro" || fn === "definir_membro_entregador" || fn === "eliminar_rota" || fn === "receber_devolucao" || fn === "cadastrar_entregador_gerenciado" || fn === "sugerir_valor" || fn === "decidir_sugestao_valor" || fn === "remover_parceiro" || fn === "remover_membro_equipe" || fn === "atualizar_email_convite") {
@@ -2169,14 +2228,28 @@ export async function empresaDoOperador(userId: string): Promise<{ empresaId: st
   return r[0] ? { empresaId: String(r[0].empresa_id), nome: r[0].nome ?? null, entregador: !!r[0].entregador, cargo: r[0].cargo === "supervisor" ? "supervisor" : "funcionario", todasUnidades: r[0].todas_unidades !== false, unidades: (r[0].unidades ?? []).map(String) } : null;
 }
 
+/** Empresa em que o dono está atuando: a dele ou uma empresa criada por ele (grupo). Qualquer outro id volta para a própria. */
+export async function empresaAtuante(userId: string, alvo?: string | null): Promise<string> {
+  if (!alvo || alvo === userId) return userId;
+  await garantirTabelas();
+  const r = await query(`select 1 from "empresas" where "id" = $1 and "grupo_dono_id" = $2`, [alvo, userId]);
+  return r.length ? alvo : userId;
+}
+
 /** Contexto de acesso da sessão. Funcionário com perfil de entregador pode pedir o modo "entregador" (acesso só aos próprios dados). */
-export async function contextoDaSessao(user: { id: string; role?: string | null } | null | undefined, modo?: string | null): Promise<EngineCtx> {
+export async function contextoDaSessao(user: { id: string; role?: string | null } | null | undefined, modo?: string | null, empresaAlvo?: string | null): Promise<EngineCtx> {
   if (!user) return { userId: null, role: null };
   if (user.role !== "operador" && user.role !== "admin") {
     const st = await statusAprovacao(user.id);
     if (st !== "aprovado") return { userId: user.id, role: st === "recusado" ? "recusado" : "pendente" };
   }
-  if (user.role !== "operador") return { userId: user.id, role: user.role ?? null };
+  if (user.role !== "operador") {
+    if (user.role === "empresa" && empresaAlvo && empresaAlvo !== user.id) {
+      const alvo = await empresaAtuante(user.id, empresaAlvo);
+      if (alvo !== user.id) return { userId: alvo, role: "empresa", autor: user.id, dono: user.id };
+    }
+    return { userId: user.id, role: user.role ?? null };
+  }
   const emp = await empresaDoOperador(user.id);
   if (!emp) return { userId: user.id, role: "operador" };
   if (modo === "entregador" && emp.entregador) return { userId: user.id, role: "entregador" };

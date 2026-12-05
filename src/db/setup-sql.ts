@@ -2378,4 +2378,6 @@ ALTER TABLE "eventos_agenda" ADD COLUMN IF NOT EXISTS "filial_id" uuid;
 ALTER TABLE "extratos_mensais" ADD COLUMN IF NOT EXISTS "filial_id" uuid;
 -- @@
 ALTER TABLE "dispatcher_team" ADD COLUMN IF NOT EXISTS "filial_id" uuid;
+-- @@
+ALTER TABLE "empresas" ADD COLUMN IF NOT EXISTS "grupo_dono_id" text;
 `;

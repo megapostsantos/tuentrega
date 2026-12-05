@@ -1,0 +1,37 @@
+import { PGlite } from "@electric-sql/pglite";
+import fs from "fs";
+import { __setQueryImpl, runSetupBatch, executeQuery, empresaAtuante, contextoDaSessao } from "../src/server/data-engine.ts";
+const pg = new PGlite(); __setQueryImpl(async (q, p) => (await pg.query(q, p as any[])).rows as any[]);
+const sql = fs.readFileSync(new URL("../src/db/setup.sql", import.meta.url), "utf8");
+let off: number | null = 0; while (off !== null) { const r = await runSetupBatch(sql, off, 40); off = r.next; }
+const base = { filters: [], order: [] } as any; const run = (c: any, r: any) => executeQuery({ ...base, ...r }, c);
+const rpc = (c: any, fn: string, args: any) => run(c, { table: "", op: "rpc", rpc: { fn, args } });
+let fail = 0; const ok = (n: string, c: boolean, x?: any) => { if (!c) fail++; console.log(c ? "PASS" : "FAIL", n, c ? "" : JSON.stringify(x)); };
+for (const [i, r] of [["E1","empresa"],["E2","empresa"]]) await pg.query(`insert into "user" (id,name,email,role) values ($1,$1,$1||'@x.com',$2)`, [i, r]);
+await pg.query(`insert into aprovacoes_cadastro (user_id,status,tipo) values ('E1','aprovado','empresa'),('E2','aprovado','empresa')`);
+await pg.query(`insert into empresas (id,razao_social,cnpj) values ('E1','APN Matriz','11'),('E2','Outra','22')`);
+const dono = { userId: "E1", role: "empresa" };
+let r: any = await rpc(dono, "criar_empresa_grupo", { nome: "APN Guarujá", cnpj: "33", cidade: "Guarujá", estado: "sp" });
+ok("dono cria nova empresa", !r.error && r.data?.id, r); const U = r.data.id;
+r = await rpc(dono, "criar_empresa_grupo", { nome: "apn guarujá" }); ok("não repete o nome", !!r.error, r);
+r = await rpc(dono, "criar_empresa_grupo", { nome: "Outra com mesmo CNPJ", cnpj: "33" }); ok("não repete o CNPJ", !!r.error, r);
+r = await rpc(dono, "meu_grupo", {}); ok("grupo lista principal + nova", r.data.length === 2 && r.data[0].principal && !r.data[1].principal, r.data);
+ok("dono pode atuar na empresa do grupo", (await empresaAtuante("E1", U)) === U);
+ok("outro dono NÃO atua na empresa alheia", (await empresaAtuante("E2", U)) === "E2");
+ok("dono NÃO atua em empresa de outro grupo", (await empresaAtuante("E1", "E2")) === "E1");
+const cU = await contextoDaSessao({ id: "E1", role: "empresa" }, null, U);
+ok("contexto atuando na empresa do grupo", cU.userId === U && cU.role === "empresa" && cU.dono === "E1", cU);
+const cX = await contextoDaSessao({ id: "E2", role: "empresa" }, null, U);
+ok("contexto de outro dono ignora o alvo", cX.userId === "E2", cX);
+// separação: dados de cada empresa não se misturam
+await pg.query(`insert into financeiro_lancamentos (empresa_id,tipo,categoria,descricao,valor,data_lancamento) values ('E1','entrada','x','a',1000,current_date),('${U}','saida','x','b',300,current_date)`);
+r = await run(cU, { table: "financeiro_lancamentos", op: "select", columns: "*" }); ok("empresa do grupo vê só o próprio financeiro", r.data.length === 1 && r.data[0].empresa_id === U, r.data);
+r = await run(dono, { table: "financeiro_lancamentos", op: "select", columns: "*" }); ok("matriz vê só o próprio financeiro", r.data.length === 1 && r.data[0].empresa_id === "E1", r.data);
+const hoje = new Date().toISOString().slice(0, 10), de = hoje.slice(0, 8) + "01";
+r = await rpc(cU, "demonstrativo_grupo", { _de: de, _ate: hoje.slice(0, 8) + "28" });
+const a = r.data?.find((x: any) => x.id === "E1"), b = r.data?.find((x: any) => x.id === U);
+ok("demonstrativo separa por empresa", a?.entradas === 1000 && a?.saidas === 0 && b?.saidas === 300 && b?.saldo === -300, r.data);
+r = await rpc(cU, "criar_empresa_grupo", { nome: "Neta" }); ok("rodando como empresa do grupo, cria a partir do dono (continua no mesmo grupo)", !r.error, r);
+r = await rpc({ userId: "E1", role: "empresa", equipe: true, operador: true }, "meu_grupo", {}); ok("funcionário não acessa o grupo", !!r.error, r);
+console.log(fail ? `${fail} FALHAS` : "✔ grupo.test.mts");
+process.exit(fail ? 1 : 0);

@@ -135,7 +135,7 @@ document.getElementById("e").textContent=errs.join("\\n\\n");})();
       return Response.json({ data: null, error: { message: "JSON inválido" }, count: null }, { status: 400 });
     }
     const { contextoDaSessao } = await import("./server/data-engine");
-    const ctx = await contextoDaSessao(user, req.headers.get("x-modo"));
+    const ctx = await contextoDaSessao(user, req.headers.get("x-modo"), req.headers.get("x-empresa"));
     const resp = await executeQuery(body, ctx);
     return Response.json(resp, { headers: { "cache-control": "no-store" } });
   }

@@ -17,7 +17,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { fetchCEP, isValidCNPJ, maskCEP, maskCNPJ, maskPhone, maskPlaca, onlyDigits } from "@/lib/validators";
-import { MinhasFiliaisCard } from "@/components/MinhasFiliaisCard";
+import { GrupoEmpresasCard } from "@/components/GrupoEmpresas";
 
 export const Route = createFileRoute("/_authenticated/configuracoes")({
   component: Settings,
@@ -270,7 +270,7 @@ function EmpresaProfile() {
         </CardContent>
       </Card>
       
-      <MinhasFiliaisCard empresaId={f.id} />
+      <GrupoEmpresasCard />
     </>
   );
 }

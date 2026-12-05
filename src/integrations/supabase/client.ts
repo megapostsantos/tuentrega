@@ -2,6 +2,7 @@
 import { QueryBuilder, rpcBuilder, type QueryReq, type QueryResp } from "@/lib/query-builder";
 import { authClient } from "@/lib/auth-client";
 import { getModo } from "@/lib/modo";
+import { getEmpresaAtiva } from "@/lib/empresa-ativa";
 
 const exec = async (req: QueryReq): Promise<QueryResp> => {
   if (typeof window === "undefined") {
@@ -9,7 +10,7 @@ const exec = async (req: QueryReq): Promise<QueryResp> => {
   }
   const res = await fetch("/api/db/query", {
     method: "POST",
-    headers: { "content-type": "application/json", "x-modo": getModo() },
+    headers: { "content-type": "application/json", "x-modo": getModo(), ...(getEmpresaAtiva() ? { "x-empresa": getEmpresaAtiva()!.empresa } : {}) },
     credentials: "same-origin",
     body: JSON.stringify(req),
   });
