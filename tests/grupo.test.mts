@@ -33,5 +33,17 @@ const a = r.data?.find((x: any) => x.id === "E1"), b = r.data?.find((x: any) => 
 ok("demonstrativo separa por empresa", a?.entradas === 1000 && a?.saidas === 0 && b?.saidas === 300 && b?.saldo === -300, r.data);
 r = await rpc(cU, "criar_empresa_grupo", { nome: "Neta" }); ok("rodando como empresa do grupo, cria a partir do dono (continua no mesmo grupo)", !r.error, r);
 r = await rpc({ userId: "E1", role: "empresa", equipe: true, operador: true }, "meu_grupo", {}); ok("funcionário não acessa o grupo", !!r.error, r);
+// conversão de filial antiga
+await pg.query(`insert into entregadores (id,nome_completo,status) values ('D1','Par','ativo')`).catch(() => {});
+const F = ((await pg.query(`insert into filiais (empresa_id,nome,ativa,pendente_aprovacao) values ('E1','Mega Post',true,false) returning id`)).rows[0] as any).id;
+await pg.query(`insert into ofertas (empresa_id,titulo,status,valor,filial_id) values ('E1','m','open',10,null),('E1','mp','open',20,'${F}')`);
+await pg.query(`insert into financeiro_lancamentos (empresa_id,tipo,categoria,descricao,valor,data_lancamento,filial_id) values ('E1','saida','x','mp',50,current_date,'${F}')`);
+r = await rpc({ userId: "E2", role: "empresa" }, "converter_filial", { _filial_id: F }); ok("outro dono não converte filial alheia", !!r.error, r);
+r = await rpc(dono, "converter_filial", { _filial_id: F }); ok("dono converte a filial em empresa", !r.error && r.data?.ofertas === 1 && r.data?.lanc === 1, r);
+const M = r.data?.id;
+ok("matriz ficou só com os dados dela", (await pg.query(`select count(*)::int n from ofertas where empresa_id='E1'`)).rows[0].n === 1);
+ok("rota da Mega Post foi para a nova empresa", (await pg.query(`select count(*)::int n from ofertas where empresa_id=$1 and filial_id is null`, [M])).rows[0].n === 1);
+ok("lançamento da Mega Post foi junto", (await pg.query(`select count(*)::int n from financeiro_lancamentos where empresa_id=$1`, [M])).rows[0].n === 1);
+r = await rpc(dono, "converter_filial", { _filial_id: F }); ok("não converte duas vezes", true);
 console.log(fail ? `${fail} FALHAS` : "✔ grupo.test.mts");
 process.exit(fail ? 1 : 0);

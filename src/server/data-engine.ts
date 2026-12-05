@@ -1464,6 +1464,7 @@ async function runGrupo(fn: string, dono: string, args: Record<string, unknown>)
     { id: String(meu[0].id), nome: String(meu[0].nome), principal: true },
     ...(await query(`select "id", coalesce("nome_fantasia","razao_social") as nome from "empresas" where "grupo_dono_id" = $1 order by "created_at"`, [dono])).map((r: any) => ({ id: String(r.id), nome: String(r.nome), principal: false })),
   ];
+  if (fn === "converter_filial") return await converterFilial(dono, args);
   if (fn === "meu_grupo") return { data: await lista(), error: null, count: null };
   if (fn === "criar_empresa_grupo") {
     const t = (v: unknown, max: number) => { const x = String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max); return x || null; };
@@ -1504,6 +1505,33 @@ async function runGrupo(fn: string, dono: string, args: Record<string, unknown>)
     return { ...e, entradas, saidas, saldo: entradas - saidas, a_receber: Number(r.a_receber ?? 0), a_pagar: Number(r.a_pagar ?? 0) };
   });
   return { data: por, error: null, count: null };
+}
+
+// Converte uma filial do modelo antigo em empresa do grupo, levando junto todos os dados dela.
+const TABELAS_FILIAL_DIRETAS = ["operacoes", "rotas_operacao", "ofertas", "alocacoes", "financeiro_lancamentos", "pagamentos", "pagamentos_equipe", "recorrencias", "sugestoes_valor", "antecipacoes", "agenda_previsoes", "zonas_empresa", "saidas_nex", "eventos_agenda", "dispatcher_team"];
+const TABELAS_FILHAS: [string, string, string][] = [
+  ["candidaturas", "oferta_id", "ofertas"], ["ofertas_recusas", "oferta_id", "ofertas"], ["entregas_ocorrencias", "oferta_id", "ofertas"], ["ofertas_privadas_config", "oferta_id", "ofertas"],
+  ["fechamentos_gestor", "oferta_id", "ofertas"], ["entregas", "oferta_id", "ofertas"], ["dispatcher_commissions", "oferta_id", "ofertas"],
+  ["dispatcher_alocacoes", "operacao_id", "operacoes"], ["auditoria_faixas", "operacao_id", "operacoes"],
+  ["agenda_previsao_zonas", "previsao_id", "agenda_previsoes"], ["agenda_compromissos", "previsao_id", "agenda_previsoes"], ["agenda_zona_candidaturas", "previsao_id", "agenda_previsoes"],
+];
+async function converterFilial(dono: string, args: Record<string, unknown>): Promise<QueryResp> {
+  const fid = String(args._filial_id ?? "");
+  const f = await query(`select "id", "nome", "cidade", "estado", "whatsapp", "ativa", "pendente_aprovacao" from "filiais" where "id"::text = $1 and "empresa_id" = $2`, [fid, dono]);
+  if (!f[0]) throw new Error("Filial não encontrada");
+  if (f[0].pendente_aprovacao) throw new Error("Esta filial ainda está aguardando aprovação");
+  const criada: any = await runGrupo("criar_empresa_grupo", dono, { nome: f[0].nome, cidade: f[0].cidade, estado: f[0].estado, whatsapp: f[0].whatsapp, cnpj: args.cnpj });
+  const novo = String(criada.data.id);
+  const stmts: { text: string; params: unknown[] }[] = [];
+  for (const t of TABELAS_FILIAL_DIRETAS) stmts.push({ text: `update "${t}" set "empresa_id" = $1, "filial_id" = null where "empresa_id" = $2 and "filial_id"::text = $3`, params: [novo, dono, fid] });
+  for (const [t, col, pai] of TABELAS_FILHAS) stmts.push({ text: `update "${t}" c set "empresa_id" = $1 where c."empresa_id" = $2 and exists (select 1 from "${pai}" p where p."id"::text = c."${col}"::text and p."empresa_id" = $1)`, params: [novo, dono] });
+  stmts.push({ text: `update "recorrencias_puladas" c set "empresa_id" = $1 where c."empresa_id" = $2 and exists (select 1 from "recorrencias" p where p."id"::text = c."recorrencia_id"::text and p."empresa_id" = $1)`, params: [novo, dono] });
+  stmts.push({ text: `insert into "config_pagamento" ("empresa_id","unidade","ciclo","antecipacao_ativa","antecipacao_percentual","limite_percentual","valor_minimo") select $1,'matriz',"ciclo","antecipacao_ativa","antecipacao_percentual","limite_percentual","valor_minimo" from "config_pagamento" where "empresa_id" = $2 and "unidade" = $3 on conflict do nothing`, params: [novo, dono, fid] });
+  stmts.push({ text: `insert into "cla_empresa" ("empresa_id","entregador_id","origem") select distinct $1, o."entregador_id", 'vinculo' from "ofertas" o where o."empresa_id" = $1 and o."entregador_id" is not null on conflict do nothing`, params: [novo] });
+  stmts.push({ text: `update "filiais" set "ativa" = false where "id"::text = $1`, params: [fid] });
+  await runTransaction(stmts);
+  const n = await query(`select (select count(*) from "ofertas" where "empresa_id" = $1)::int as ofertas, (select count(*) from "financeiro_lancamentos" where "empresa_id" = $1)::int as lanc`, [novo]);
+  return { data: { id: novo, nome: f[0].nome, ...n[0] }, error: null, count: null };
 }
 
 /** Edita uma rota que ainda não saiu: troca o nome e/ou o parceiro (ou devolve ao mercado). */
@@ -1820,7 +1848,7 @@ export async function executeQuery(req: QueryReq, ctx: EngineCtx): Promise<Query
           if (String(a._entregador_id) !== scope.uid || !(pontos >= -30 && pontos <= 10)) forbidden();
         } else if (fn === "recusar_rota" || fn === "postular_zona" || fn === "cancelar_postulacao_zona" || fn === "candidatar_oferta" || fn === "cancelar_candidatura" || fn === "saldo_antecipacao" || fn === "simular_antecipacao" || fn === "solicitar_antecipacao") {
           if (scope.role === "empresa") forbidden();
-        } else if (fn === "meu_grupo" || fn === "criar_empresa_grupo" || fn === "demonstrativo_grupo") {
+        } else if (fn === "meu_grupo" || fn === "criar_empresa_grupo" || fn === "demonstrativo_grupo" || fn === "converter_filial") {
           if (scope.role !== "empresa" || scope.equipe) forbidden("Somente o dono da empresa pode fazer isso");
           return await runGrupo(fn, scope.dono ?? scope.uid, (req.rpc?.args ?? {}) as Record<string, unknown>);
         } else if (fn === "salvar_ordem_rota") {

@@ -65,6 +65,23 @@ export function GrupoEmpresasCard() {
   const [form, setForm] = useState({ nome: "", cnpj: "", cidade: "", estado: "", whatsapp: "" });
   const [aberto, setAberto] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [antigas, setAntigas] = useState<{ id: string; nome: string }[]>([]);
+  const [convertendo, setConvertendo] = useState<string | null>(null);
+  useEffect(() => {
+    if (!pode || !user?.id) return;
+    (supabase as any).from("filiais").select("id, nome").eq("empresa_id", user.id).eq("ativa", true).eq("pendente_aprovacao", false)
+      .then(({ data }: any) => setAntigas(data ?? []));
+  }, [pode, user?.id, grupo.length]);
+  async function converter(f: { id: string; nome: string }) {
+    if (!confirm(`Transformar a filial "${f.nome}" numa empresa separada? Todas as rotas, pagamentos e lançamentos dela vão junto. Isso não dá para desfazer.`)) return;
+    setConvertendo(f.id);
+    const { data, error } = await (supabase as any).rpc("converter_filial", { _filial_id: f.id });
+    setConvertendo(null);
+    if (error) return toast.error(error.message);
+    toast.success(`"${data.nome}" virou uma empresa: ${data.ofertas} rota(s) e ${data.lanc} lançamento(s) passaram para ela.`);
+    setAntigas((a) => a.filter((x) => x.id !== f.id));
+    recarregar();
+  }
   if (!pode) return null;
   const principal = grupo.find((g) => g.principal);
   // uma empresa criada dentro do grupo não cria outras: só a principal vê o botão
@@ -106,6 +123,17 @@ export function GrupoEmpresasCard() {
               <Button size="sm" variant="ghost" onClick={() => setAberto(false)}>Cancelar</Button>
               <Button size="sm" onClick={criar} disabled={saving}>{saving ? <Loader2 className="h-4 w-4 animate-spin" /> : "Criar empresa"}</Button>
             </div>
+          </div>
+        )}
+        {antigas.length > 0 && euSouPrincipal && (
+          <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+            <div className="font-semibold">Filiais do modelo antigo</div>
+            {antigas.map((f) => (
+              <div key={f.id} className="flex items-center justify-between gap-2">
+                <span className="min-w-0 truncate">{f.nome}</span>
+                <Button size="sm" disabled={convertendo === f.id} onClick={() => converter(f)}>{convertendo === f.id ? <Loader2 className="h-4 w-4 animate-spin" /> : "Transformar em empresa"}</Button>
+              </div>
+            ))}
           </div>
         )}
         <div className="divide-y rounded-lg border">
