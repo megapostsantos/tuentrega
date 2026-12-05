@@ -65,11 +65,11 @@ export function GrupoEmpresasCard() {
   const [form, setForm] = useState({ nome: "", cnpj: "", cidade: "", estado: "", whatsapp: "" });
   const [aberto, setAberto] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [antigas, setAntigas] = useState<{ id: string; nome: string }[]>([]);
+  const [antigas, setAntigas] = useState<{ id: string; nome: string; ativa: boolean; pendente_aprovacao: boolean; recusada_motivo?: string | null }[]>([]);
   const [convertendo, setConvertendo] = useState<string | null>(null);
   useEffect(() => {
     if (!pode || !user?.id) return;
-    (supabase as any).from("filiais").select("id, nome").eq("empresa_id", user.id).eq("ativa", true).eq("pendente_aprovacao", false)
+    (supabase as any).from("filiais").select("id, nome, ativa, pendente_aprovacao, recusada_motivo").eq("empresa_id", user.id)
       .then(({ data }: any) => setAntigas(data ?? []));
   }, [pode, user?.id, grupo.length]);
   async function converter(f: { id: string; nome: string }) {
@@ -131,7 +131,9 @@ export function GrupoEmpresasCard() {
             {antigas.map((f) => (
               <div key={f.id} className="flex items-center justify-between gap-2">
                 <span className="min-w-0 truncate">{f.nome}</span>
-                <Button size="sm" disabled={convertendo === f.id} onClick={() => converter(f)}>{convertendo === f.id ? <Loader2 className="h-4 w-4 animate-spin" /> : "Transformar em empresa"}</Button>
+                {f.pendente_aprovacao ? <span className="text-xs">aguardando aprovação da TuEntrega</span>
+                  : f.ativa ? <Button size="sm" disabled={convertendo === f.id} onClick={() => converter(f)}>{convertendo === f.id ? <Loader2 className="h-4 w-4 animate-spin" /> : "Transformar em empresa"}</Button>
+                  : <span className="text-xs">{f.recusada_motivo ? `recusada: ${f.recusada_motivo}` : "inativa"}</span>}
               </div>
             ))}
           </div>
